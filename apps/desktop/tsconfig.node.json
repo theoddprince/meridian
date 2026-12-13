@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "types": ["node", "electron-vite/node"], "lib": ["ES2022"] },
+  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/worker/**/*"]
+}

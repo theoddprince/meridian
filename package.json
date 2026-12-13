@@ -1,0 +1,32 @@
+{
+  "name": "meridian-sql",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Meridian SQL — professional cross-platform database IDE",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @meridian/desktop",
+    "build": "npm run build -w @meridian/desktop",
+    "dist": "npm run dist -w @meridian/desktop",
+    "typecheck": "tsc -p packages && tsc -p apps/desktop/tsconfig.node.json && tsc -p apps/desktop/tsconfig.web.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "postinstall": "install-electron",
+    "smoke": "npm run smoke -w @meridian/desktop --"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
+  }
+}

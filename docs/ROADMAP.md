@@ -1,0 +1,106 @@
+# Meridian SQL — Professional Cross-Platform Database IDE
+
+## Context
+The goal is a commercial, Toad-class database development and administration tool that runs on Windows and macOS. It will live in a new project folder, `E:\My Projects\meridian-sql` (a new git repo, separate from burncraft).
+
+The user has decided:
+- **Stack:** Electron + React + TypeScript
+- **Databases:** Oracle, PostgreSQL, SQL Server, MySQL/MariaDB, SQLite
+- **Name:** **Meridian SQL**
+- **Model:** commercial product
+
+The local toolchain is already present: Node 24, npm 11 and git.
+
+## Architecture
+- **Electron, three processes:**
+  - **Main process:** windows, menus, auto-update, licensing and the OS keychain.
+  - **DB worker:** a Node `utilityProcess` that owns every driver and connection, so a long query never freezes the UI.
+  - **Renderer:** React 19 + TypeScript + Vite.
+- **IPC:** a typed, contract-first IPC layer (`packages/ipc-contract`). The preload bridge uses `contextIsolation`, with no Node access in the renderer.
+- **Driver abstraction (`packages/core`):** one `DbDriver` interface for connect, query (streamed and cursor-paged), cancel, metadata/introspection, explain, transactions and DDL generation. There is one adapter per engine:
+  - `oracledb` in thin mode, so no Instant Client is needed
+  - `pg` with `pg-cursor`
+  - `mssql` (tedious)
+  - `mysql2`
+  - `better-sqlite3`
+- **UI building blocks:**
+  - Monaco editor with SQL/PL-SQL syntax, schema-aware autocomplete and formatting (`sql-formatter`)
+  - A virtualized result grid for millions of rows (AG Grid Community or TanStack Table + virtual)
+  - Dockable panels (`dockview`)
+  - State in Zustand, styling in Tailwind, and a light/dark theme
+- **Storage:**
+  - App metadata (connections, history, snippets, settings) in a local SQLite database
+  - Passwords in the OS keychain (Windows Credential Manager / macOS Keychain) via Electron `safeStorage`
+- **Repo layout (npm workspaces monorepo):**
+  - `apps/desktop`: the Electron app
+  - `packages/core`: the drivers
+  - `packages/ipc-contract`
+  - `packages/ui`: shared components
+  - `packages/sql-tools`: parser, formatter and completion
+- **Tooling:**
+  - Build with electron-vite and electron-builder
+  - Quality checks: ESLint, Prettier, Vitest and Playwright (Electron e2e)
+  - Integration tests run against Docker databases (Oracle Free, Postgres, MSSQL, MySQL)
+
+## Milestones
+
+**M0: Foundation (week 1–2)**
+- Create the folder and repo, set up the monorepo, the Electron + React shell, the typed IPC and CI (GitHub Actions matrix: windows-latest and macos-latest).
+- Set up lint, test, the app icon and branding, and an unsigned dev build on both OSs.
+- Exit criterion: the empty, themed app window launches on Windows and macOS from CI artifacts.
+
+**M1: Connections & Object Explorer (week 3–5)**
+- Connection manager: groups, colors per environment (prod = red), SSH tunnel, SSL/TLS, Oracle TNS/Easy Connect, test connection, secure password storage.
+- Driver adapters for all five engines.
+- Schema tree: lazy-loaded schemas, tables, views, indexes, sequences, procedures/functions/packages and triggers, with filtering and search.
+
+**M2: SQL Editor & Results (week 6–9)**
+- Multi-tab Monaco editor:
+  - run statement at the cursor, run script, cancel
+  - bind variables
+  - autocomplete for keywords and live schema objects
+  - formatter, snippets, history
+- Streamed, virtualized result grid with sorting/filtering, multiple result sets, execution messages/DBMS_OUTPUT, and copy-as (CSV/JSON/INSERT).
+- Transaction control: auto-commit toggle, commit/rollback, and a warning when transactions are left uncommitted.
+
+**M3: Object Editors & Data Editing (week 10–13)**
+- Table viewer/editor: columns, constraints, indexes, DDL tab, and inline data editing with pending-changes review → generated DML.
+- Visual "create/alter table" designers that generate previewable DDL.
+- Source editors for views, procedures and packages (Oracle spec/body), with compile and error markers.
+
+**M4: Performance & DBA Tools (week 14–17)**
+- Explain plan rendered as a tree/graph for each engine (Oracle `EXPLAIN PLAN`/`DBMS_XPLAN`, PG `EXPLAIN ANALYZE`, MSSQL showplan, MySQL `EXPLAIN FORMAT=JSON`).
+- Session browser with a kill-session action, locks, and a top-SQL view.
+- Server dashboard (a live charts panel).
+
+**M5: Productivity Power Features (week 18–21)**
+- Schema compare and data compare, with sync script generation.
+- Import/export: CSV, Excel, JSON and SQL inserts, with a wizard and progress.
+- ER diagram from existing schema.
+- Query builder (visual).
+- PL/SQL debugger: stretch goal, Oracle only.
+
+**M6: Commercial Readiness (week 22–25)**
+- Code signing:
+  - Windows: an EV/OV certificate via Azure Trusted Signing
+  - macOS: a Developer ID certificate plus notarization
+- Installers: NSIS/MSI for Windows, DMG (universal arm64/x64) for macOS.
+- Auto-update via `electron-updater`.
+- Licensing: trial plus license-key activation (Keygen.sh or LemonSqueezy), with an offline grace period.
+- Opt-in crash reporting (Sentry), accessibility pass, docs site and EULA.
+- Trademark check on the name "Meridian SQL".
+
+**M7: Beta → 1.0 (week 26+)**
+- Private beta, performance hardening (1M-row grids, 50+ tabs) and a security review.
+- Then the 1.0 release, with a pricing page.
+
+## First implementation step (after approval)
+1. Create `E:\My Projects\meridian-sql`, run `git init`, set up the workspace skeleton, and add `README.md` and `docs/ROADMAP.md` (this milestone plan).
+2. Scaffold electron-vite + React + TS in `apps/desktop`, plus the typed IPC contract and the DB worker process.
+3. Implement M0 and stop for review before starting M1.
+
+## Verification
+- `npm run dev` launches the app on Windows. The CI matrix produces runnable Windows and macOS builds. The user tests on macOS, as no Mac is available locally.
+- `npm test` runs the Vitest unit tests.
+- `npm run test:integration` runs the drivers against `docker compose up` databases.
+- Playwright e2e covers: connect → run a query → see the rows in the grid → cancel a long query.
