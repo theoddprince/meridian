@@ -4,18 +4,19 @@ A professional, cross-platform database development and administration IDE for *
 
 **Supported engines:** Oracle · PostgreSQL · SQL Server · MySQL / MariaDB · SQLite
 
-> Status: **Milestone M0 (Foundation)**. See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
+> Status: **M1 done (Connections & Object Explorer)**. Next: M2 (SQL Editor & Results). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
 
 ## Architecture
 
-| Layer        | Location                    | Notes                                                                                                          |
-| ------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Main process | `apps/desktop/src/main`     | Windows, menus, IPC, lifecycle (later: auto-update, licensing, keychain)                                       |
-| DB worker    | `apps/desktop/src/worker`   | Electron `utilityProcess` that hosts all drivers, so the UI never blocks; restarts automatically after a crash |
-| Preload      | `apps/desktop/src/preload`  | Exposes an allow-listed, typed `window.meridian` API (context isolation + sandbox)                             |
-| Renderer     | `apps/desktop/src/renderer` | React 19 + TypeScript + Vite                                                                                   |
-| IPC contract | `packages/ipc-contract`     | Each channel and its types are declared once and shared by every process                                       |
-| Core         | `packages/core`             | `DbDriver` / `DbSession` abstraction, engine registry                                                          |
+| Layer            | Location                                    | Notes                                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Main process     | `apps/desktop/src/main`                     | Windows, menus, IPC, lifecycle (later: auto-update, licensing, keychain)                                                                                                                               |
+| DB worker        | `apps/desktop/src/worker`                   | Electron `utilityProcess` that hosts all drivers, so the UI never blocks; restarts automatically after a crash                                                                                         |
+| Preload          | `apps/desktop/src/preload`                  | Exposes an allow-listed, typed `window.meridian` API (context isolation + sandbox)                                                                                                                     |
+| Renderer         | `apps/desktop/src/renderer`                 | React 19 + TypeScript + Vite                                                                                                                                                                           |
+| IPC contract     | `packages/ipc-contract`                     | Each channel and its types are declared once and shared by every process                                                                                                                               |
+| Core             | `packages/core`                             | Engine-neutral types (renderer-safe); `@meridian/core/drivers` holds the Node-only adapters for Oracle (thin mode), PostgreSQL, SQL Server, MySQL/MariaDB and SQLite (`node:sqlite`), plus SSH tunnels |
+| Connection store | `apps/desktop/src/main/connection-store.ts` | Saved connections; secrets are encrypted with `safeStorage` and never sent to the renderer                                                                                                             |
 
 ## Development
 
@@ -27,6 +28,8 @@ npm run dev          # launch with hot reload
 npm run lint && npm run typecheck && npm test
 npm run build        # production bundle into apps/desktop/out
 npm run smoke -- shot.png   # launch built app, verify DB worker, save screenshot
+npm run test:integration   # drivers against real servers (see docs/TESTING.md)
+npm run test:e2e     # drive the built app with Playwright
 npm run dist         # unsigned installer (NSIS on Windows, universal DMG on macOS)
 ```
 

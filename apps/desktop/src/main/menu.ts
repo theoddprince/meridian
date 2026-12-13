@@ -1,4 +1,5 @@
 import { app, Menu, type MenuItemConstructorOptions } from 'electron'
+import { send } from './ipc'
 
 export function buildMenu(): void {
   const isMac = process.platform === 'darwin'
@@ -7,7 +8,7 @@ export function buildMenu(): void {
     {
       label: 'File',
       submenu: [
-        { label: 'New Connection…', accelerator: 'CmdOrCtrl+Shift+N', enabled: false },
+        { label: 'New Connection…', accelerator: 'CmdOrCtrl+Shift+N', click: () => send('menu:new-connection') },
         { label: 'New SQL Editor', accelerator: 'CmdOrCtrl+N', enabled: false },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' }

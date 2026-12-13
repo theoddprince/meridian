@@ -1,70 +1,189 @@
 /**
- * Database driver abstraction. Every engine (Oracle, PostgreSQL, SQL Server,
- * MySQL/MariaDB, SQLite) implements DbDriver. Adapters arrive in milestone M1.
+ * Engine-neutral types shared by every process. This entry point is pure TypeScript
+ * (safe for the renderer). Node-only driver code lives in `@meridian/core/drivers`.
  */
 export type EngineId = 'oracle' | 'postgres' | 'mssql' | 'mysql' | 'sqlite'
 
-export const ENGINES: Record<EngineId, { label: string; defaultPort?: number }> = {
-  oracle: { label: 'Oracle', defaultPort: 1521 },
-  postgres: { label: 'PostgreSQL', defaultPort: 5432 },
-  mssql: { label: 'SQL Server', defaultPort: 1433 },
-  mysql: { label: 'MySQL / MariaDB', defaultPort: 3306 },
-  sqlite: { label: 'SQLite' }
+export type ObjectKind =
+  'table' | 'view' | 'materialized_view' | 'index' | 'sequence' | 'procedure' | 'function' | 'package' | 'trigger'
+
+export interface EngineInfo {
+  label: string
+  defaultPort?: number
+  defaultUser?: string
+  /** Word the engine uses for a schema-level namespace, as shown in the tree. */
+  schemaNoun: string
+  kinds: readonly ObjectKind[]
 }
 
+export const ENGINES: Record<EngineId, EngineInfo> = {
+  oracle: {
+    label: 'Oracle',
+    defaultPort: 1521,
+    schemaNoun: 'Schema',
+    kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'package', 'trigger']
+  },
+  postgres: {
+    label: 'PostgreSQL',
+    defaultPort: 5432,
+    defaultUser: 'postgres',
+    schemaNoun: 'Schema',
+    kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'trigger']
+  },
+  mssql: {
+    label: 'SQL Server',
+    defaultPort: 1433,
+    defaultUser: 'sa',
+    schemaNoun: 'Schema',
+    kinds: ['table', 'view', 'index', 'sequence', 'procedure', 'function', 'trigger']
+  },
+  mysql: {
+    label: 'MySQL / MariaDB',
+    defaultPort: 3306,
+    defaultUser: 'root',
+    schemaNoun: 'Database',
+    kinds: ['table', 'view', 'index', 'procedure', 'function', 'trigger']
+  },
+  sqlite: { label: 'SQLite', schemaNoun: 'Database', kinds: ['table', 'view', 'index', 'trigger'] }
+}
+
+export const ENGINE_IDS = Object.keys(ENGINES) as EngineId[]
+
+export const KIND_LABELS: Record<ObjectKind, string> = {
+  table: 'Tables',
+  view: 'Views',
+  materialized_view: 'Materialized Views',
+  index: 'Indexes',
+  sequence: 'Sequences',
+  procedure: 'Procedures',
+  function: 'Functions',
+  package: 'Packages',
+  trigger: 'Triggers'
+}
+
+export function engineLabel(engine: EngineId): string {
+  return ENGINES[engine].label
+}
+
+export type Environment = 'dev' | 'test' | 'staging' | 'prod'
+
+export const ENVIRONMENTS: Record<Environment, { label: string; color: string }> = {
+  dev: { label: 'Development', color: '#16a34a' },
+  test: { label: 'Test', color: '#2563eb' },
+  staging: { label: 'Staging', color: '#d97706' },
+  prod: { label: 'Production', color: '#dc2626' }
+}
+
+export type SslMode = 'disable' | 'require' | 'verify-ca' | 'verify-full'
+
+export interface SslOptions {
+  mode: SslMode
+  /** Paths to PEM files. */
+  caFile?: string
+  certFile?: string
+  keyFile?: string
+}
+
+export interface SshOptions {
+  enabled: boolean
+  host: string
+  port: number
+  user: string
+  auth: 'password' | 'key' | 'agent'
+  privateKeyFile?: string
+}
+
+export interface OracleOptions {
+  /** basic = host/port + service or SID; tns = alias from tnsnames.ora; custom = raw connect string */
+  connectionType: 'basic' | 'tns' | 'custom'
+  serviceName?: string
+  sid?: string
+  tnsAlias?: string
+  /** Folder that contains tnsnames.ora (TNS_ADMIN). */
+  configDir?: string
+  connectString?: string
+  privilege?: 'none' | 'SYSDBA' | 'SYSOPER' | 'SYSBACKUP' | 'SYSDG' | 'SYSKM'
+}
+
+export interface MssqlOptions {
+  instanceName?: string
+  trustServerCertificate?: boolean
+}
+
+/** Saved connection. Never contains secrets; those are stored encrypted by the main process. */
 export interface ConnectionConfig {
   id: string
   name: string
   engine: EngineId
+  group?: string
+  environment: Environment
   host?: string
   port?: number
   database?: string
   user?: string
-  /** Never persisted in plain text; resolved from the OS keychain at connect time. */
-  password?: string
+  savePassword: boolean
+  /** SQLite file path. */
   filePath?: string
-  environment?: 'dev' | 'test' | 'prod'
+  ssl?: SslOptions
+  ssh?: SshOptions
+  oracle?: OracleOptions
+  mssql?: MssqlOptions
 }
 
-export interface ColumnMeta {
+export interface ConnectionSecrets {
+  password?: string
+  sshPassword?: string
+  sshPassphrase?: string
+}
+
+/** What the renderer sees: config plus which secrets are stored (never the secrets themselves). */
+export interface ConnectionSummary extends ConnectionConfig {
+  hasPassword: boolean
+  hasSshPassword: boolean
+  hasSshPassphrase: boolean
+}
+
+export interface SchemaInfo {
   name: string
-  dataType: string
-  nullable?: boolean
-}
-
-export interface QueryResult {
-  columns: ColumnMeta[]
-  rows: unknown[][]
-  rowsAffected?: number
-  hasMore: boolean
-  elapsedMs: number
+  isDefault: boolean
+  isSystem: boolean
 }
 
 export interface SchemaObject {
   schema: string
   name: string
-  kind: 'table' | 'view' | 'index' | 'sequence' | 'procedure' | 'function' | 'package' | 'trigger'
+  kind: ObjectKind
+  /** Owning table for indexes and triggers. */
+  table?: string
+  /** e.g. Oracle INVALID objects, disabled triggers. */
+  status?: 'valid' | 'invalid' | 'disabled'
+  /** Argument list for functions/procedures, so overloads can be told apart, e.g. "integer, text". */
+  signature?: string
 }
 
-export interface DbSession {
-  query(sql: string, binds?: unknown[], opts?: { pageSize?: number }): Promise<QueryResult>
-  fetchMore(): Promise<QueryResult>
-  cancel(): Promise<void>
-  commit(): Promise<void>
-  rollback(): Promise<void>
-  listSchemas(): Promise<string[]>
-  listObjects(schema: string, kind?: SchemaObject['kind']): Promise<SchemaObject[]>
-  getDdl(obj: SchemaObject): Promise<string>
-  explain(sql: string): Promise<unknown>
-  close(): Promise<void>
+export interface ColumnInfo {
+  name: string
+  dataType: string
+  nullable: boolean
+  defaultValue?: string | null
+  primaryKey: boolean
+  position: number
 }
 
-export interface DbDriver {
-  readonly engine: EngineId
-  connect(config: ConnectionConfig): Promise<DbSession>
-  testConnection(config: ConnectionConfig): Promise<{ ok: boolean; serverVersion?: string; error?: string }>
+export interface QueryColumn {
+  name: string
 }
 
-export function engineLabel(engine: EngineId): string {
-  return ENGINES[engine].label
+export interface QueryResult {
+  columns: QueryColumn[]
+  rows: unknown[][]
+  rowsAffected?: number
+  elapsedMs: number
+}
+
+export interface TestResult {
+  ok: boolean
+  serverVersion?: string
+  elapsedMs: number
+  error?: string
 }

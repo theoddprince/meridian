@@ -1,7 +1,8 @@
-import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, nativeTheme, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
-import type { AppInfo, InvokeChannel, InvokeChannels } from '@meridian/ipc-contract'
+import { ConnectionStore } from './connection-store'
 import { DbWorker } from './db-worker'
+import { registerIpc } from './ipc'
 import { buildMenu } from './menu'
 import { runSmokeTest } from './smoke'
 
@@ -9,25 +10,9 @@ const isMac = process.platform === 'darwin'
 let mainWindow: BrowserWindow | null = null
 const worker = new DbWorker(join(__dirname, 'worker.js'))
 
-type Handler<C extends InvokeChannel> = (
-  ...args: InvokeChannels[C]['args']
-) => Promise<InvokeChannels[C]['result']> | InvokeChannels[C]['result']
-
-function handle<C extends InvokeChannel>(channel: C, fn: Handler<C>): void {
-  ipcMain.handle(channel, (_e, ...args) => fn(...(args as InvokeChannels[C]['args'])))
-}
-
-function registerIpc(): void {
-  handle('app:info', (): AppInfo => ({
-    name: app.getName(),
-    version: app.getVersion(),
-    platform: process.platform,
-    arch: process.arch,
-    electron: process.versions.electron,
-    node: process.versions.node
-  }))
-  handle('worker:ping', () => worker.call('ping') as Promise<InvokeChannels['worker:ping']['result']>)
-}
+app.setName('Meridian SQL')
+// Lets tests and multiple profiles run against an isolated settings folder.
+if (process.env['MERIDIAN_USER_DATA']) app.setPath('userData', process.env['MERIDIAN_USER_DATA'])
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -65,11 +50,14 @@ function createWindow(): void {
   }
 }
 
-app.setName('Meridian SQL')
-
 void app.whenReady().then(() => {
+  const store = new ConnectionStore(join(app.getPath('userData'), 'connections.json'), {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
+    decrypt: (s) => safeStorage.decryptString(Buffer.from(s, 'base64'))
+  })
   worker.start()
-  registerIpc()
+  registerIpc(store, worker)
   buildMenu()
   createWindow()
   app.on('activate', () => {
