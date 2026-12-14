@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { Cell, ConnectionConfig, ConnectionSecrets, ObjectKind, QueryColumn } from '../../index'
+import { splitStatements } from '@meridian/sql-tools'
+import type { Cell, ConnectionConfig, ConnectionSecrets, ObjectKind, QueryColumn, SchemaObject } from '../../index'
 import { openSession, testConnection, type DbSession, type Execution } from '../index'
 
 /** Statements for the execution checks, in each engine's own dialect. */
@@ -230,6 +231,107 @@ export function driverSuite(name: string, getFixture: () => DriverFixture | Prom
         expect(performance.now() - started).toBeLessThan(15_000)
         expect((await runAll(ed, fx.exec.series(2)))[0]?.rows).toHaveLength(2)
       }, 40_000)
+    })
+
+    describe('catalog and source', () => {
+      const same = (a: string | undefined, b: string): boolean => a?.toLowerCase() === b.toLowerCase()
+      const ordersTable = (): string => fx.exec.table.replace(/customers/i, 'orders')
+      const ordersName = (): string => (fx.table === fx.table.toUpperCase() ? 'ORDERS' : 'orders')
+
+      beforeAll(async () => {
+        await session.query(
+          `CREATE TABLE ${ordersTable()} (id INT NOT NULL, customer_id INT, code VARCHAR(10), qty INT,
+             CONSTRAINT pk_orders PRIMARY KEY (id),
+             CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES ${fx.exec.table} (${fx.columns.pk}),
+             CONSTRAINT uq_orders_code UNIQUE (code),
+             CONSTRAINT ck_orders_qty CHECK (qty > 0))`
+        )
+      })
+
+      afterAll(async () => {
+        await session.query(`DROP TABLE ${ordersTable()}`).catch(() => undefined)
+      })
+
+      it('describes constraints and indexes', async () => {
+        const d = await session.describeTable(fx.schema, ordersName())
+        expect(d.columns.map((c) => c.name.toLowerCase())).toEqual(['id', 'customer_id', 'code', 'qty'])
+        const pk = d.constraints.find((k) => k.type === 'primary')
+        expect(pk?.columns.map((c) => c.toLowerCase())).toEqual(['id'])
+        const fk = d.constraints.find((k) => k.type === 'foreign')
+        expect(fk?.columns.map((c) => c.toLowerCase())).toEqual(['customer_id'])
+        expect(same(fk?.refTable, fx.table)).toBe(true)
+        expect(fk?.refColumns?.map((c) => c.toLowerCase())).toEqual([fx.columns.pk.toLowerCase()])
+        expect(d.constraints.find((k) => k.type === 'unique')?.columns.map((c) => c.toLowerCase())).toEqual(['code'])
+        const check = d.constraints.find((k) => k.type === 'check')
+        // MySQL before 8.0.16 parses CHECK but does not keep it.
+        if (check || fx.config.engine !== 'mysql') expect(check?.definition?.toLowerCase()).toContain('qty')
+
+        const customers = await session.describeTable(fx.schema, fx.table)
+        const ix = customers.indexes.find((i) => i.name === fx.indexName)
+        expect(ix?.unique).toBe(false)
+        expect(ix?.columns.map((c) => c.toLowerCase().replace(/[`"[\]]/g, ''))).toEqual([
+          fx.columns.notNull.toLowerCase()
+        ])
+        // A SQLite INTEGER PRIMARY KEY is the rowid itself, with no index of its own.
+        if (fx.config.engine !== 'sqlite') expect(customers.indexes.some((i) => i.primary)).toBe(true)
+      })
+
+      it('produces DDL for every object kind', async () => {
+        for (const [kind, objectName] of Object.entries(fx.objects) as [ObjectKind, string][]) {
+          const o = (await session.listObjects(fx.schema, kind)).find((x) => x.name === objectName) as SchemaObject
+          const ddl = await session.objectDdl(o)
+          expect(ddl.toLowerCase(), `DDL of ${kind}`).toContain(objectName.toLowerCase())
+        }
+        const tableDdl = await session.objectDdl({ schema: fx.schema, name: ordersName(), kind: 'table' })
+        expect(tableDdl).toMatch(/CREATE TABLE/i)
+        expect(tableDdl.toLowerCase()).toContain('fk_orders_customer')
+      })
+
+      it('reads editable source and compiles it again unchanged', async () => {
+        const kinds: ObjectKind[] = ['view', 'function', 'procedure', 'package', 'trigger']
+        const compiler = await openSession(fx.config, fx.secrets)
+        try {
+          for (const kind of kinds) {
+            const name = fx.objects[kind]
+            if (!name) continue
+            const o = (await session.listObjects(fx.schema, kind)).find((x) => x.name === name) as SchemaObject
+            const src = await session.objectSource(o)
+            expect(src.parts.length, kind).toBeGreaterThan(0)
+            for (const sql of src.setup ?? []) await runAll(compiler, sql)
+            for (const part of src.parts) {
+              expect(part.text.toLowerCase(), `${kind} source`).toContain(name.toLowerCase())
+              for (const st of splitStatements(part.text, fx.config.engine)) {
+                if (!st.skipped) await runAll(compiler, st.text)
+              }
+              if (part.type) expect(await session.compileErrors(o, part.type), `${kind} errors`).toEqual([])
+            }
+            expect(
+              (await session.listObjects(fx.schema, kind)).map((x) => x.name),
+              kind
+            ).toContain(name)
+          }
+        } finally {
+          await compiler.close()
+        }
+        // The view still works after being replaced.
+        if (fx.objects.view) {
+          const view = fx.exec.table.replace(/customers/i, fx.objects.view)
+          await session.query(`SELECT * FROM ${view}`)
+        }
+      })
+
+      it('reports stored compile errors (Oracle)', async () => {
+        if (fx.config.engine !== 'oracle') return
+        // Oracle creates the procedure with errors and reports success with a warning.
+        await runAll(session, 'CREATE OR REPLACE PROCEDURE p_broken IS BEGIN no_such_proc; END;').catch(() => undefined)
+        const errors = await session.compileErrors(
+          { schema: fx.schema, name: 'P_BROKEN', kind: 'procedure' },
+          'PROCEDURE'
+        )
+        expect(errors[0]?.line).toBe(1)
+        expect(errors[0]?.message).toMatch(/NO_SUCH_PROC/i)
+        await session.query('DROP PROCEDURE p_broken')
+      })
     })
   })
 }

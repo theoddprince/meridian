@@ -1,5 +1,19 @@
 import mysql from 'mysql2/promise'
-import type { BindValue, ColumnInfo, ObjectKind, QueryColumn, QueryResult, SchemaInfo, SchemaObject } from '../index'
+import { createIndexSql, qualifiedName, quoteIdent } from '../ddl'
+import type {
+  BindValue,
+  ColumnInfo,
+  CompileError,
+  ConstraintInfo,
+  IndexInfo,
+  ObjectKind,
+  ObjectSource,
+  QueryColumn,
+  QueryResult,
+  SchemaInfo,
+  SchemaObject,
+  TableDetails
+} from '../index'
 import { tlsOptions } from './tls'
 import {
   DbError,
@@ -266,18 +280,193 @@ class MysqlSession implements DbSession {
   async listColumns(schema: string, table: string): Promise<ColumnInfo[]> {
     const rows = await this.all(
       `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS data_type, IS_NULLABLE AS nullable,
-              COLUMN_DEFAULT AS default_value, COLUMN_KEY AS col_key, ORDINAL_POSITION AS position
+              COLUMN_DEFAULT AS default_value, COLUMN_KEY AS col_key, ORDINAL_POSITION AS position,
+              EXTRA AS extra, GENERATION_EXPRESSION AS gen, COLUMN_COMMENT AS comment
        FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
       [schema, table]
     )
-    return rows.map((r) => ({
-      name: str(r['name']),
-      dataType: str(r['data_type']),
-      nullable: str(r['nullable']) === 'YES',
-      defaultValue: optStr(r['default_value']),
-      primaryKey: str(r['col_key']) === 'PRI',
-      position: Number(r['position'])
-    }))
+    return rows.map((r) => {
+      const extra = str(r['extra']).toLowerCase()
+      const generated = extra.includes('generated') && Boolean(str(r['gen']))
+      return {
+        name: str(r['name']),
+        dataType: str(r['data_type']),
+        nullable: str(r['nullable']) === 'YES',
+        // A generated column's expression travels in the default, as the DDL builder expects.
+        defaultValue: generated ? str(r['gen']) : optStr(r['default_value']),
+        primaryKey: str(r['col_key']) === 'PRI',
+        position: Number(r['position']),
+        identity: extra.includes('auto_increment'),
+        generated,
+        comment: str(r['comment']) || null
+      }
+    })
+  }
+
+  async describeTable(schema: string, table: string): Promise<TableDetails> {
+    const columns = await this.listColumns(schema, table)
+    const keyRows = await this.all(
+      `SELECT tc.CONSTRAINT_NAME AS name, tc.CONSTRAINT_TYPE AS type, k.COLUMN_NAME AS col,
+              k.REFERENCED_TABLE_SCHEMA AS ref_schema, k.REFERENCED_TABLE_NAME AS ref_table,
+              k.REFERENCED_COLUMN_NAME AS ref_col, rc.UPDATE_RULE AS on_update, rc.DELETE_RULE AS on_delete
+       FROM information_schema.TABLE_CONSTRAINTS tc
+       JOIN information_schema.KEY_COLUMN_USAGE k
+         ON k.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+        AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME
+       LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+         ON rc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+        AND rc.TABLE_NAME = tc.TABLE_NAME
+       WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ?
+         AND tc.CONSTRAINT_TYPE IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
+       ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY'), tc.CONSTRAINT_NAME, k.ORDINAL_POSITION`,
+      [schema, table]
+    )
+    const TYPE: Record<string, ConstraintInfo['type']> = {
+      'PRIMARY KEY': 'primary',
+      UNIQUE: 'unique',
+      'FOREIGN KEY': 'foreign'
+    }
+    const byName = new Map<string, ConstraintInfo>()
+    for (const r of keyRows) {
+      const name = str(r['name'])
+      let k = byName.get(name)
+      if (!k) {
+        const type = TYPE[str(r['type'])] ?? 'unique'
+        k = { name, type, columns: [] }
+        if (type === 'foreign') {
+          k.refSchema = str(r['ref_schema'])
+          k.refTable = str(r['ref_table'])
+          k.refColumns = []
+          k.onDelete = str(r['on_delete']) || undefined
+          k.onUpdate = str(r['on_update']) || undefined
+        }
+        byName.set(name, k)
+      }
+      k.columns.push(str(r['col']))
+      if (k.type === 'foreign') k.refColumns?.push(str(r['ref_col']))
+    }
+    const constraints = [...byName.values()]
+    // CHECK constraints: MySQL 8.0.16+ and MariaDB 10.2+. Older servers have no such table.
+    try {
+      const checks = await this.all(
+        `SELECT cc.CONSTRAINT_NAME AS name, cc.CHECK_CLAUSE AS def
+         FROM information_schema.TABLE_CONSTRAINTS tc
+         JOIN information_schema.CHECK_CONSTRAINTS cc
+           ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+         WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? AND tc.CONSTRAINT_TYPE = 'CHECK'
+         ORDER BY 1`,
+        [schema, table]
+      )
+      for (const r of checks) {
+        constraints.push({ name: str(r['name']), type: 'check', columns: [], definition: str(r['def']) })
+      }
+    } catch {
+      // no CHECK_CONSTRAINTS on this server
+    }
+
+    const stats = await this.all(
+      `SELECT INDEX_NAME AS name, NON_UNIQUE AS non_unique, COLUMN_NAME AS col, INDEX_TYPE AS type,
+              SUB_PART AS sub_part
+       FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+       ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME, SEQ_IN_INDEX`,
+      [schema, table]
+    )
+    const indexes = new Map<string, IndexInfo>()
+    for (const r of stats) {
+      const name = str(r['name'])
+      let ix = indexes.get(name)
+      if (!ix) {
+        const type = str(r['type'])
+        ix = {
+          name,
+          columns: [],
+          unique: Number(r['non_unique']) === 0,
+          primary: name === 'PRIMARY',
+          type: type && type !== 'BTREE' ? type : undefined
+        }
+        indexes.set(name, ix)
+      }
+      const col = optStr(r['col'])
+      const sub = optStr(r['sub_part'])
+      ix.columns.push(col ? (sub ? `${quoteIdent(col, 'mysql')}(${sub})` : col) : '(expression)')
+    }
+    const comment = await this.all(
+      'SELECT TABLE_COMMENT AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+      [schema, table]
+    )
+    return { columns, constraints, indexes: [...indexes.values()], comment: str(comment[0]?.['c']) || null }
+  }
+
+  /** SHOW CREATE … for an object; the statement is in the column the server names after the kind. */
+  private async showCreate(word: string, o: SchemaObject): Promise<string> {
+    const [rows] = await this.conn.query(`SHOW CREATE ${word} ${qualifiedName('mysql', o.schema, o.name)}`)
+    const row = (rows as Row[])[0] ?? {}
+    const key = Object.keys(row).find((k) => /^create /i.test(k) || k === 'SQL Original Statement')
+    const text = key ? optStr(row[key]) : null
+    if (!text) {
+      throw new Error(
+        `The server did not return the definition of ${o.name}. Your account may lack the privilege to read it.`
+      )
+    }
+    return text
+  }
+
+  async objectDdl(o: SchemaObject): Promise<string> {
+    switch (o.kind) {
+      case 'table':
+      case 'view':
+      case 'procedure':
+      case 'function':
+      case 'trigger':
+        return `${(await this.showCreate(o.kind.toUpperCase(), o)).trimEnd()};\n`
+      case 'index': {
+        if (!o.table) throw new Error('The index has no table')
+        const ix = (await this.describeTable(o.schema, o.table)).indexes.find((i) => i.name === o.name)
+        if (!ix) throw new Error(`${o.name} was not found`)
+        if (ix.primary) {
+          return `ALTER TABLE ${qualifiedName('mysql', o.schema, o.table)} ADD PRIMARY KEY (${ix.columns
+            .map((c) => (c.includes('(') ? c : quoteIdent(c, 'mysql')))
+            .join(', ')});\n`
+        }
+        return `${createIndexSql('mysql', o.schema, o.table, ix)};\n`
+      }
+      default:
+        return unsupportedKind('mysql', o.kind)
+    }
+  }
+
+  async objectSource(o: SchemaObject): Promise<ObjectSource> {
+    // Unqualified names in the stored text resolve against the object's own database.
+    const setup = [`USE ${quoteIdent(o.schema, 'mysql')}`]
+    const name = qualifiedName('mysql', o.schema, o.name)
+    switch (o.kind) {
+      case 'view': {
+        const text = (await this.showCreate('VIEW', o)).replace(
+          /^\s*CREATE\s+(OR\s+REPLACE\s+)?/i,
+          'CREATE OR REPLACE '
+        )
+        return { setup, parts: [{ label: 'Source', text: `${text.trimEnd()};\n` }] }
+      }
+      case 'procedure':
+      case 'function':
+      case 'trigger': {
+        const word = o.kind.toUpperCase()
+        const text = await this.showCreate(word, o)
+        return {
+          setup,
+          parts: [{ label: 'Source', text: `DROP ${word} IF EXISTS ${name};\n\n${text.trimEnd()};\n` }],
+          note:
+            `MySQL cannot replace a ${o.kind} in place, and it commits each DDL statement at once: Meridian drops the ` +
+            `${o.kind} and creates it again. If the new version fails, the ${o.kind} is gone until you fix the error and compile again.`
+        }
+      }
+      default:
+        throw new Error(`MySQL has no editable source for ${o.kind}s`)
+    }
+  }
+
+  async compileErrors(): Promise<CompileError[]> {
+    return []
   }
 
   async close(): Promise<void> {

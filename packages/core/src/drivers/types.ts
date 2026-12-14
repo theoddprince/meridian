@@ -2,15 +2,18 @@ import type {
   BindValue,
   Cell,
   ColumnInfo,
+  CompileError,
   ConnectionConfig,
   ConnectionSecrets,
   EngineId,
   ExecError,
   ObjectKind,
+  ObjectSource,
   QueryColumn,
   QueryResult,
   SchemaInfo,
   SchemaObject,
+  TableDetails,
   ValueKind
 } from '../index'
 
@@ -50,6 +53,14 @@ export interface DbSession {
   listSchemas(): Promise<SchemaInfo[]>
   listObjects(schema: string, kind: ObjectKind): Promise<SchemaObject[]>
   listColumns(schema: string, table: string): Promise<ColumnInfo[]>
+  /** Columns, constraints and indexes of a table (or the columns of a view). */
+  describeTable(schema: string, table: string): Promise<TableDetails>
+  /** The object's definition as a script: the engine's own text, or built from the catalog where it has none. */
+  objectDdl(object: SchemaObject): Promise<string>
+  /** Editable source of a view, routine, package or trigger, as statements that replace it. */
+  objectSource(object: SchemaObject): Promise<ObjectSource>
+  /** Errors stored by the last compile of one part (Oracle); other engines report errors when the statement fails. */
+  compileErrors(object: SchemaObject, type: string): Promise<CompileError[]>
   close(): Promise<void>
 }
 
@@ -329,4 +340,83 @@ export function errorMessage(err: unknown): string {
     if (code) return String(code)
   }
   return String(err)
+}
+
+/**
+ * Finds CHECK constraints in a CREATE TABLE statement (for SQLite, which keeps no catalog of them).
+ * Skips strings, quoted identifiers and comments; returns each condition with its CONSTRAINT name if any.
+ */
+export function checkConstraints(sql: string): { name?: string; definition: string }[] {
+  const out: { name?: string; definition: string }[] = []
+  const words: { text: string; at: number }[] = []
+  let i = 0
+  const n = sql.length
+  const skipQuoted = (close: string): void => {
+    i++
+    while (i < n) {
+      if (sql[i] === close) {
+        if (sql[i + 1] === close) i += 2
+        else {
+          i++
+          return
+        }
+      } else i++
+    }
+  }
+  while (i < n) {
+    const ch = sql[i] as string
+    if (ch === "'") skipQuoted("'")
+    else if (ch === '"' || ch === '`' || ch === '[') {
+      const start = i
+      skipQuoted(ch === '[' ? ']' : ch)
+      words.push({
+        text: sql.slice(start + 1, i - 1).replaceAll(ch === '[' ? ']]' : ch + ch, ch === '[' ? ']' : ch),
+        at: start
+      })
+    } else if (ch === '-' && sql[i + 1] === '-') {
+      while (i < n && sql[i] !== '\n') i++
+    } else if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2)
+      i = end < 0 ? n : end + 2
+    } else if (/[A-Za-z_]/.test(ch)) {
+      const start = i
+      while (i < n && /[\w$]/.test(sql[i] as string)) i++
+      const word = sql.slice(start, i)
+      if (word.toUpperCase() === 'CHECK') {
+        let j = i
+        while (j < n && /\s/.test(sql[j] as string)) j++
+        if (sql[j] === '(') {
+          const body = balanced(sql, j)
+          if (body) {
+            const prev = words[words.length - 2]
+            const named = prev && prev.text.toUpperCase() === 'CONSTRAINT' ? words[words.length - 1]?.text : undefined
+            out.push({ name: named, definition: body.text.trim() })
+            i = body.end
+            words.length = 0
+            continue
+          }
+        }
+      }
+      words.push({ text: word, at: start })
+    } else i++
+  }
+  return out
+}
+
+/** The text inside the parentheses that open at `open`, honouring nested parentheses and strings. */
+function balanced(sql: string, open: number): { text: string; end: number } | null {
+  let depth = 0
+  for (let i = open; i < sql.length; i++) {
+    const ch = sql[i]
+    if (ch === "'" || ch === '"') {
+      const close = sql.indexOf(ch, i + 1)
+      if (close < 0) return null
+      i = close
+    } else if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth === 0) return { text: sql.slice(open + 1, i), end: i + 1 }
+    }
+  }
+  return null
 }

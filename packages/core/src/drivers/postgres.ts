@@ -1,15 +1,21 @@
 import pg from 'pg'
 import Cursor from 'pg-cursor'
+import { qualifiedName, quoteIdent, tableDdl } from '../ddl'
 import type {
   BindValue,
   ColumnInfo,
+  CompileError,
   ConnectionConfig,
+  ConstraintInfo,
+  IndexInfo,
   ConnectionSecrets,
   ObjectKind,
+  ObjectSource,
   QueryColumn,
   QueryResult,
   SchemaInfo,
-  SchemaObject
+  SchemaObject,
+  TableDetails
 } from '../index'
 import { tlsOptions } from './tls'
 import {
@@ -306,7 +312,10 @@ class PostgresSession implements DbSession {
               NOT a.attnotnull AS nullable,
               pg_get_expr(d.adbin, d.adrelid) AS default_value,
               COALESCE(a.attnum = ANY(pk.indkey), false) AS primary_key,
-              a.attnum AS position
+              a.attnum AS position,
+              a.attidentity <> '' AS is_identity,
+              a.attgenerated <> '' AS is_generated,
+              col_description(c.oid, a.attnum) AS comment
        FROM pg_attribute a
        JOIN pg_class c ON c.oid = a.attrelid
        JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -322,8 +331,203 @@ class PostgresSession implements DbSession {
       nullable: bool(r['nullable']),
       defaultValue: optStr(r['default_value']),
       primaryKey: bool(r['primary_key']),
-      position: Number(r['position'])
+      position: Number(r['position']),
+      identity: bool(r['is_identity']),
+      generated: bool(r['is_generated']),
+      comment: optStr(r['comment'])
     }))
+  }
+
+  async describeTable(schema: string, table: string): Promise<TableDetails> {
+    const columns = await this.listColumns(schema, table)
+    const cons = await this.all(
+      `SELECT con.conname AS name, con.contype AS type,
+              ARRAY(SELECT a.attname FROM unnest(con.conkey) WITH ORDINALITY k(n, o)
+                    JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.n ORDER BY k.o)::text[] AS cols,
+              rn.nspname AS ref_schema, rc.relname AS ref_table,
+              ARRAY(SELECT a.attname FROM unnest(con.confkey) WITH ORDINALITY k(n, o)
+                    JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.n ORDER BY k.o)::text[] AS ref_cols,
+              con.confdeltype AS on_delete, con.confupdtype AS on_update,
+              pg_get_constraintdef(con.oid, true) AS def
+       FROM pg_constraint con
+       JOIN pg_class c ON c.oid = con.conrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       LEFT JOIN pg_class rc ON rc.oid = con.confrelid
+       LEFT JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+       WHERE n.nspname = $1 AND c.relname = $2 AND con.contype IN ('p', 'u', 'f', 'c')
+       ORDER BY position(con.contype::text in 'pufc'), con.conname`,
+      [schema, table]
+    )
+    const RULE: Record<string, string> = {
+      a: 'NO ACTION',
+      r: 'RESTRICT',
+      c: 'CASCADE',
+      n: 'SET NULL',
+      d: 'SET DEFAULT'
+    }
+    const TYPE: Record<string, ConstraintInfo['type']> = { p: 'primary', u: 'unique', f: 'foreign', c: 'check' }
+    const constraints = cons.map((r): ConstraintInfo => {
+      const type = TYPE[str(r['type'])] ?? 'check'
+      const k: ConstraintInfo = { name: str(r['name']), type, columns: (r['cols'] as string[] | null) ?? [] }
+      if (type === 'foreign') {
+        k.refSchema = str(r['ref_schema'])
+        k.refTable = str(r['ref_table'])
+        k.refColumns = (r['ref_cols'] as string[] | null) ?? []
+        k.onDelete = RULE[str(r['on_delete'])]
+        k.onUpdate = RULE[str(r['on_update'])]
+      }
+      if (type === 'check') k.definition = str(r['def']).replace(/^CHECK\s*\(([\s\S]*)\)(\s+NOT VALID)?$/i, '$1')
+      return k
+    })
+    const ix = await this.all(
+      `SELECT ic.relname AS name, i.indisunique AS uniq, i.indisprimary AS prim, am.amname AS method,
+              ARRAY(SELECT pg_get_indexdef(i.indexrelid, k.n, true)
+                    FROM generate_series(1, i.indnkeyatts) k(n) ORDER BY k.n)::text[] AS cols,
+              i.indpred IS NOT NULL AS partial,
+              pg_get_indexdef(i.indexrelid) AS def
+       FROM pg_index i
+       JOIN pg_class ic ON ic.oid = i.indexrelid
+       JOIN pg_class c ON c.oid = i.indrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       JOIN pg_am am ON am.oid = ic.relam
+       WHERE n.nspname = $1 AND c.relname = $2
+       ORDER BY NOT i.indisprimary, ic.relname`,
+      [schema, table]
+    )
+    const indexes = ix.map((r): IndexInfo => {
+      const method = str(r['method'])
+      const type = [method !== 'btree' ? method : '', bool(r['partial']) ? 'partial' : ''].filter(Boolean).join(', ')
+      return {
+        name: str(r['name']),
+        columns: (r['cols'] as string[] | null) ?? [],
+        unique: bool(r['uniq']),
+        primary: bool(r['prim']),
+        type: type || undefined,
+        definition: str(r['def'])
+      }
+    })
+    const comment = await this.all(
+      `SELECT obj_description(c.oid, 'pg_class') AS comment FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`,
+      [schema, table]
+    )
+    return { columns, constraints, indexes, comment: optStr(comment[0]?.['comment']) }
+  }
+
+  /** The oid of a relation, routine or trigger the tree listed. */
+  private async oidOf(o: SchemaObject): Promise<number> {
+    let rows: Row[]
+    if (o.kind === 'function' || o.kind === 'procedure') {
+      rows = await this.all(
+        `SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = $1 AND p.proname = $2 AND pg_get_function_identity_arguments(p.oid) = $3`,
+        [o.schema, o.name, o.signature ?? '']
+      )
+    } else if (o.kind === 'trigger') {
+      rows = await this.all(
+        `SELECT t.oid FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND t.tgname = $2 AND ($3::text IS NULL OR c.relname = $3)`,
+        [o.schema, o.name, o.table ?? null]
+      )
+    } else {
+      rows = await this.all(
+        `SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND c.relname = $2`,
+        [o.schema, o.name]
+      )
+    }
+    const oid = rows[0]?.['oid']
+    if (oid === undefined) throw new Error(`${o.schema}.${o.name} was not found. Refresh the tree and try again.`)
+    return Number(oid)
+  }
+
+  private async one(sql: string, params: unknown[]): Promise<string> {
+    return str(Object.values((await this.all(sql, params))[0] ?? {})[0])
+  }
+
+  async objectDdl(o: SchemaObject): Promise<string> {
+    const name = qualifiedName('postgres', o.schema, o.name)
+    switch (o.kind) {
+      case 'table':
+        return tableDdl('postgres', o.schema, o.name, await this.describeTable(o.schema, o.name))
+      case 'view':
+      case 'materialized_view':
+      case 'function':
+      case 'procedure':
+        return (await this.objectSource(o)).parts.map((p) => p.text).join('\n')
+      case 'index':
+        return `${await this.one('SELECT pg_get_indexdef($1::oid) AS d', [await this.oidOf(o)])};\n`
+      case 'trigger':
+        return `${await this.one('SELECT pg_get_triggerdef($1::oid, true) AS d', [await this.oidOf(o)])};\n`
+      case 'sequence': {
+        const r = (
+          await this.all(
+            `SELECT format_type(s.seqtypid, NULL) AS type, s.seqstart AS start, s.seqincrement AS inc,
+                    s.seqmin AS min, s.seqmax AS max, s.seqcache AS cache, s.seqcycle AS cycle
+             FROM pg_sequence s WHERE s.seqrelid = $1::oid`,
+            [await this.oidOf(o)]
+          )
+        )[0]
+        if (!r) throw new Error(`${o.name} was not found`)
+        return (
+          `CREATE SEQUENCE ${name}\n  AS ${str(r['type'])}\n  INCREMENT BY ${str(r['inc'])}\n` +
+          `  MINVALUE ${str(r['min'])}\n  MAXVALUE ${str(r['max'])}\n  START WITH ${str(r['start'])}\n` +
+          `  CACHE ${str(r['cache'])}\n  ${bool(r['cycle']) ? 'CYCLE' : 'NO CYCLE'};\n`
+        )
+      }
+      default:
+        return unsupportedKind('postgres', o.kind)
+    }
+  }
+
+  async objectSource(o: SchemaObject): Promise<ObjectSource> {
+    const name = qualifiedName('postgres', o.schema, o.name)
+    switch (o.kind) {
+      case 'view': {
+        const def = await this.one('SELECT pg_get_viewdef($1::oid, true) AS d', [await this.oidOf(o)])
+        return { parts: [{ label: 'Source', text: `CREATE OR REPLACE VIEW ${name} AS\n${def.trimEnd()}\n` }] }
+      }
+      case 'materialized_view': {
+        const def = await this.one('SELECT pg_get_viewdef($1::oid, true) AS d', [await this.oidOf(o)])
+        return {
+          parts: [
+            {
+              label: 'Source',
+              text: `DROP MATERIALIZED VIEW ${name};\n\nCREATE MATERIALIZED VIEW ${name} AS\n${def.trimEnd()}\n`
+            }
+          ],
+          note: 'A materialized view cannot be replaced in place: Meridian drops it and creates it again, in one transaction.'
+        }
+      }
+      case 'function':
+      case 'procedure': {
+        const def = await this.one('SELECT pg_get_functiondef($1::oid) AS d', [await this.oidOf(o)])
+        return {
+          parts: [{ label: 'Source', text: `${def.trimEnd()};\n` }],
+          note: 'Changing the argument list creates a new overload; drop the old one yourself if it is no longer needed.'
+        }
+      }
+      case 'trigger': {
+        const def = await this.one('SELECT pg_get_triggerdef($1::oid, true) AS d', [await this.oidOf(o)])
+        const on = o.table ? ` ON ${qualifiedName('postgres', o.schema, o.table)}` : ''
+        return {
+          parts: [
+            {
+              label: 'Source',
+              text: `DROP TRIGGER IF EXISTS ${quoteIdent(o.name, 'postgres')}${on};\n\n${def.trimEnd()};\n`
+            }
+          ],
+          note: 'The trigger is dropped and created again in one transaction. Its function is a separate object under Functions.'
+        }
+      }
+      default:
+        throw new Error(`PostgreSQL has no editable source for ${o.kind.replace('_', ' ')}s`)
+    }
+  }
+
+  async compileErrors(): Promise<CompileError[]> {
+    return []
   }
 
   async close(): Promise<void> {

@@ -7,3 +7,5 @@ export { splitStatements, statementAt, type SplitOptions, type Statement } from 
 export { findBinds, type BindVariable } from './binds'
 export { identifierChainAt, sameIdent, tableRefs, type IdentifierChain, type TableRef } from './completion'
 export { quoteIdent, sqlLiteral, toCsv, toInsert, toJson, toTsv } from './export'
+export { alterScript, createScript, type DesignColumn, type DesignScript, type TableDraft } from './design'
+export { dmlScript, parseCellInput, valueLiteral, type DmlStatement, type RowEdit } from './dml'

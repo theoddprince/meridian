@@ -1,13 +1,20 @@
 import oracledb from 'oracledb'
+import { tableDdl } from '../ddl'
 import type {
   BindValue,
   ColumnInfo,
+  CompileError,
   ConnectionConfig,
+  ConstraintInfo,
+  IndexInfo,
   ObjectKind,
+  ObjectSource,
   QueryColumn,
   QueryResult,
   SchemaInfo,
-  SchemaObject
+  SchemaObject,
+  SourcePart,
+  TableDetails
 } from '../index'
 import {
   bool,
@@ -340,6 +347,7 @@ class OracleSession implements DbSession {
                   WHEN c.data_type = 'RAW' THEN '(' || c.data_length || ')'
                   WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL
                     THEN '(' || c.data_precision || ',' || c.data_scale || ')'
+                  WHEN c.data_type = 'NUMBER' AND c.data_scale = 0 THEN '(*,0)'
                   ELSE ''
                 END AS "data_type",
               CASE c.nullable WHEN 'Y' THEN 1 ELSE 0 END AS "nullable",
@@ -350,9 +358,14 @@ class OracleSession implements DbSession {
                 WHERE k.owner = c.owner AND k.table_name = c.table_name
                   AND k.constraint_type = 'P' AND kc.column_name = c.column_name
               ) THEN 1 ELSE 0 END AS "primary_key",
-              c.column_id AS "position"
-       FROM all_tab_columns c
-       WHERE c.owner = :1 AND c.table_name = :2
+              c.column_id AS "position",
+              CASE c.identity_column WHEN 'YES' THEN 1 ELSE 0 END AS "is_identity",
+              CASE c.virtual_column WHEN 'YES' THEN 1 ELSE 0 END AS "is_virtual",
+              cc.comments AS "comment"
+       FROM all_tab_cols c
+       LEFT JOIN all_col_comments cc
+         ON cc.owner = c.owner AND cc.table_name = c.table_name AND cc.column_name = c.column_name
+       WHERE c.owner = :1 AND c.table_name = :2 AND c.hidden_column = 'NO'
        ORDER BY c.column_id`,
       [schema, table]
     )
@@ -362,7 +375,221 @@ class OracleSession implements DbSession {
       nullable: bool(r['nullable']),
       defaultValue: optStr(r['default_value'])?.trim() ?? null,
       primaryKey: bool(r['primary_key']),
-      position: Number(r['position'])
+      position: Number(r['position']),
+      identity: bool(r['is_identity']),
+      generated: bool(r['is_virtual']),
+      comment: optStr(r['comment'])
+    }))
+  }
+
+  async describeTable(schema: string, table: string): Promise<TableDetails> {
+    const columns = await this.listColumns(schema, table)
+    const cons = await this.all(
+      `SELECT c.constraint_name AS "name", c.constraint_type AS "type", c.delete_rule AS "del",
+              c.r_owner AS "r_owner", r.table_name AS "r_table", c.r_constraint_name AS "r_name",
+              c.index_name AS "index_name"
+       FROM all_constraints c
+       LEFT JOIN all_constraints r ON r.owner = c.r_owner AND r.constraint_name = c.r_constraint_name
+       WHERE c.owner = :1 AND c.table_name = :2 AND c.constraint_type IN ('P', 'U', 'R', 'C')
+       ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name`,
+      [schema, table]
+    )
+    // search_condition is a LONG, which cannot take part in a join: read it on its own.
+    const conditions = new Map(
+      (
+        await this.all(
+          `SELECT constraint_name AS "name", search_condition AS "cond" FROM all_constraints
+           WHERE owner = :1 AND table_name = :2 AND constraint_type = 'C'`,
+          [schema, table]
+        )
+      ).map((r) => [str(r['name']), str(r['cond'])])
+    )
+    const colRows = await this.all(
+      `SELECT owner AS "owner", constraint_name AS "name", column_name AS "col" FROM all_cons_columns
+       WHERE (owner = :1 AND table_name = :2)
+          OR (owner, constraint_name) IN (
+               SELECT r_owner, r_constraint_name FROM all_constraints
+               WHERE owner = :1 AND table_name = :2 AND constraint_type = 'R')
+       ORDER BY owner, constraint_name, position`,
+      [schema, table]
+    )
+    const colsOf = (owner: string, name: string): string[] =>
+      colRows.filter((r) => str(r['owner']) === owner && str(r['name']) === name).map((r) => str(r['col']))
+    const TYPE: Record<string, ConstraintInfo['type']> = { P: 'primary', U: 'unique', R: 'foreign', C: 'check' }
+    const constraints: ConstraintInfo[] = []
+    const constraintIndexes = new Map<string, string>()
+    for (const r of cons) {
+      const name = str(r['name'])
+      const type = TYPE[str(r['type'])] ?? 'check'
+      if (type === 'check') {
+        const cond = conditions.get(name) ?? ''
+        // NOT NULL columns are stored as system-named checks; they show as the column's nullability instead.
+        if (/^\s*"[^"]+"\s+IS\s+NOT\s+NULL\s*$/i.test(cond)) continue
+        constraints.push({ name, type, columns: [], definition: cond })
+        continue
+      }
+      const k: ConstraintInfo = { name, type, columns: colsOf(schema, name) }
+      if (type === 'foreign') {
+        k.refSchema = str(r['r_owner'])
+        k.refTable = str(r['r_table'])
+        k.refColumns = colsOf(str(r['r_owner']), str(r['r_name']))
+        k.onDelete = str(r['del']) || undefined
+      }
+      if (optStr(r['index_name'])) constraintIndexes.set(str(r['index_name']), name)
+      constraints.push(k)
+    }
+    const pkName = constraints.find((k) => k.type === 'primary')?.name
+
+    const ixRows = await this.all(
+      `SELECT i.index_name AS "name", i.index_type AS "type", i.uniqueness AS "uniq",
+              ic.column_name AS "col", ic.column_position AS "pos", ic.descend AS "descend"
+       FROM all_indexes i
+       JOIN all_ind_columns ic ON ic.index_owner = i.owner AND ic.index_name = i.index_name
+       WHERE i.table_owner = :1 AND i.table_name = :2 AND i.index_type <> 'LOB'
+       ORDER BY i.index_name, ic.column_position`,
+      [schema, table]
+    )
+    // Function-based index columns are hidden SYS_NC… columns; the expression is in ALL_IND_EXPRESSIONS (a LONG).
+    const exprRows = await this.all(
+      `SELECT index_name AS "name", column_position AS "pos", column_expression AS "expr"
+       FROM all_ind_expressions WHERE table_owner = :1 AND table_name = :2`,
+      [schema, table]
+    )
+    const exprs = new Map(exprRows.map((r) => [`${str(r['name'])}\u0001${str(r['pos'])}`, str(r['expr'])]))
+    const ixMap = new Map<string, IndexInfo>()
+    for (const r of ixRows) {
+      const name = str(r['name'])
+      let ix = ixMap.get(name)
+      if (!ix) {
+        const type = str(r['type']).replace(/^FUNCTION-BASED\s+/, '')
+        ix = {
+          name,
+          columns: [],
+          unique: str(r['uniq']) === 'UNIQUE',
+          primary: constraintIndexes.get(name) === pkName && pkName !== undefined,
+          type: type === 'NORMAL' ? undefined : type
+        }
+        ixMap.set(name, ix)
+      }
+      const expr = exprs.get(`${name}\u0001${str(r['pos'])}`)
+      ix.columns.push(expr ?? str(r['col']))
+    }
+    const indexes = [...ixMap.values()].sort((a, b) => Number(b.primary) - Number(a.primary))
+    for (const ix of indexes) ix.constraint = constraintIndexes.get(ix.name)
+    const comment = await this.all(
+      'SELECT comments AS "c" FROM all_tab_comments WHERE owner = :1 AND table_name = :2',
+      [schema, table]
+    )
+    return { columns, constraints, indexes, comment: optStr(comment[0]?.['c']) }
+  }
+
+  /** DBMS_METADATA's DDL for an object, as a CLOB fetched as text. */
+  private async metadataDdl(type: string, schema: string, name: string): Promise<string> {
+    await this.conn.execute(
+      `BEGIN
+         DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SQLTERMINATOR', TRUE);
+         DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'PRETTY', TRUE);
+       END;`
+    )
+    const r = await this.conn.execute<unknown[]>(
+      'SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM dual',
+      [type, name, schema],
+      { outFormat: oracledb.OUT_FORMAT_ARRAY, fetchTypeHandler }
+    )
+    return str(r.rows?.[0]?.[0]).replace(/^\s+/, '')
+  }
+
+  async objectDdl(o: SchemaObject): Promise<string> {
+    const TYPES: Record<ObjectKind, string> = {
+      table: 'TABLE',
+      view: 'VIEW',
+      materialized_view: 'MATERIALIZED_VIEW',
+      index: 'INDEX',
+      sequence: 'SEQUENCE',
+      procedure: 'PROCEDURE',
+      function: 'FUNCTION',
+      package: 'PACKAGE',
+      trigger: 'TRIGGER'
+    }
+    try {
+      return `${(await this.metadataDdl(TYPES[o.kind], o.schema, o.name)).trimEnd()}\n`
+    } catch (e) {
+      // Without SELECT_CATALOG_ROLE, DBMS_METADATA only serves the user's own schema.
+      if (o.kind === 'table') return tableDdl('oracle', o.schema, o.name, await this.describeTable(o.schema, o.name))
+      if (['procedure', 'function', 'package', 'trigger', 'view'].includes(o.kind)) {
+        return (await this.objectSource(o)).parts.map((p) => p.text).join('\n')
+      }
+      throw e
+    }
+  }
+
+  /** Text of a stored PL/SQL unit from ALL_SOURCE, or null when it has none (a package without a body). */
+  private async storedSource(schema: string, name: string, type: string): Promise<string | null> {
+    const rows = await this.all(
+      `SELECT text AS "text" FROM all_source WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY line`,
+      [schema, name, type]
+    )
+    if (!rows.length) return null
+    return rows.map((r) => str(r['text'])).join('')
+  }
+
+  async objectSource(o: SchemaObject): Promise<ObjectSource> {
+    // Unqualified names, including the object's own, resolve in the object's schema.
+    const setup = [`ALTER SESSION SET CURRENT_SCHEMA = "${o.schema.replaceAll('"', '""')}"`]
+    if (o.kind === 'view') {
+      let text: string
+      try {
+        text = (await this.metadataDdl('VIEW', o.schema, o.name)).trimEnd()
+      } catch {
+        const r = await this.all('SELECT text AS "text" FROM all_views WHERE owner = :1 AND view_name = :2', [
+          o.schema,
+          o.name
+        ])
+        text = `CREATE OR REPLACE VIEW "${o.name}" AS\n${str(r[0]?.['text']).trimEnd()};`
+      }
+      return { setup, parts: [{ label: 'Source', text: `${text}\n` }] }
+    }
+    const types: Partial<Record<ObjectKind, [string, string][]>> = {
+      procedure: [['Source', 'PROCEDURE']],
+      function: [['Source', 'FUNCTION']],
+      trigger: [['Source', 'TRIGGER']],
+      package: [
+        ['Specification', 'PACKAGE'],
+        ['Body', 'PACKAGE BODY']
+      ]
+    }
+    const wanted = types[o.kind]
+    if (!wanted) throw new Error(`Oracle has no editable source for ${o.kind.replace('_', ' ')}s`)
+    const parts: SourcePart[] = []
+    for (const [label, type] of wanted) {
+      const text = await this.storedSource(o.schema, o.name, type)
+      if (text === null) {
+        if (type === 'PACKAGE BODY') {
+          parts.push({
+            label,
+            type,
+            text: `CREATE OR REPLACE PACKAGE BODY "${o.name}" AS\n\nEND;\n/\n`
+          })
+          continue
+        }
+        throw new Error(`The source of ${o.schema}.${o.name} is not available to your account.`)
+      }
+      parts.push({ label, type, text: `CREATE OR REPLACE ${text.trimEnd()}\n/\n` })
+    }
+    return { setup, parts }
+  }
+
+  async compileErrors(o: SchemaObject, type: string): Promise<CompileError[]> {
+    const rows = await this.all(
+      `SELECT line AS "line", position AS "position", text AS "text", attribute AS "attribute"
+       FROM all_errors WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY sequence`,
+      [o.schema, o.name, type]
+    )
+    return rows.map((r) => ({
+      line: Number(r['line']),
+      column: Number(r['position']),
+      message: str(r['text']).trim(),
+      severity: str(r['attribute']) || 'ERROR'
     }))
   }
 
@@ -383,13 +610,16 @@ export const openOracle: SessionFactory = async (config, secrets, options) => {
     connectTimeout: 15
   })
   const serverOutput = Boolean(options?.serverOutput)
-  if (serverOutput) {
-    try {
-      await conn.execute('BEGIN DBMS_OUTPUT.ENABLE(NULL); END;')
-    } catch (e) {
-      await conn.close().catch(() => undefined)
-      throw e
-    }
+  try {
+    // ISO formats: dates read back exactly as they must be written, whatever the server's NLS defaults.
+    await conn.execute(
+      `ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS' NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF'
+       NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM'`
+    )
+    if (serverOutput) await conn.execute('BEGIN DBMS_OUTPUT.ENABLE(NULL); END;')
+  } catch (e) {
+    await conn.close().catch(() => undefined)
+    throw e
   }
   return new OracleSession(conn, serverOutput)
 }

@@ -1,4 +1,6 @@
-import type { Cell, EngineId, QueryColumn } from '@meridian/core'
+import { quoteIdent, type Cell, type EngineId, type QueryColumn } from '@meridian/core'
+
+export { quoteIdent }
 
 function cellText(v: Cell): string {
   if (v === null) return ''
@@ -39,20 +41,6 @@ function uniqueNames(names: string[]): string[] {
     seen.set(n, count + 1)
     return count ? `${n}_${count + 1}` : n
   })
-}
-
-const SIMPLE_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/
-
-/** Quotes an identifier only when the engine would need it. */
-export function quoteIdent(name: string, engine: EngineId): string {
-  const upper = engine === 'oracle'
-  const lower = engine === 'postgres'
-  const plain =
-    SIMPLE_IDENT.test(name) && (!upper || name === name.toUpperCase()) && (!lower || name === name.toLowerCase())
-  if (plain) return name
-  if (engine === 'mysql') return `\`${name.replaceAll('`', '``')}\``
-  if (engine === 'mssql') return `[${name.replaceAll(']', ']]')}]`
-  return `"${name.replaceAll('"', '""')}"`
 }
 
 /** A SQL literal for a cell, using the column's kind to decide whether to quote it. */

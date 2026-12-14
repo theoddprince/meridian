@@ -3,13 +3,17 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ChevronDown,
   ChevronRight,
+  Code,
   Copy,
   FileCode2,
   FolderOpen,
   LoaderCircle,
   Pencil,
+  PencilRuler,
   Plug,
+  Plus,
   RefreshCw,
+  Table2,
   Trash2,
   TriangleAlert,
   Unplug
@@ -17,6 +21,7 @@ import {
 import { ENVIRONMENTS } from '@meridian/core'
 import { quoteIdent } from '@meridian/sql-tools'
 import { useEditors } from '../editor/editors'
+import { hasSource, openObjectAt } from '../objects/objects'
 import { key, useStore } from '../store'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { ColumnIcon, EngineBadge, FolderIcon, KeyIcon as KEY_ICON, KIND_ICONS, SchemaIcon } from './icons'
@@ -178,6 +183,9 @@ export function ConnectionTree(): React.JSX.Element {
     }
     if (row.type === 'folder') {
       return [
+        ...(row.kind === 'table'
+          ? [{ label: 'New Table…', icon: Plus, onSelect: () => s.newTable(row.connectionId, row.schema) }]
+          : []),
         {
           label: 'Refresh',
           icon: RefreshCw,
@@ -189,8 +197,18 @@ export function ConnectionTree(): React.JSX.Element {
       const o = row.object
       const queryable = o.kind === 'table' || o.kind === 'view' || o.kind === 'materialized_view'
       const engine = s.connections.find((c) => c.id === row.connectionId)?.engine
+      const at = (view: Parameters<typeof openObjectAt>[2]) => () => openObjectAt(row.connectionId, o, view)
       return [
         { label: 'Open', icon: FolderOpen, onSelect: () => s.openObject(row.connectionId, row.object) },
+        ...(o.kind === 'table'
+          ? [
+              { label: 'Edit Data', icon: Table2, onSelect: at('data') },
+              { label: 'Design Table', icon: PencilRuler, onSelect: at('design') }
+            ]
+          : queryable
+            ? [{ label: 'View Data', icon: Table2, onSelect: at('data') }]
+            : []),
+        ...(hasSource(o) ? [{ label: 'Edit Source', icon: Code, onSelect: at('source') }] : []),
         ...(queryable && engine
           ? [
               {
@@ -212,7 +230,10 @@ export function ConnectionTree(): React.JSX.Element {
       ]
     }
     if (row.type === 'schema') {
-      return [{ label: 'Copy Name', icon: Copy, onSelect: () => void navigator.clipboard.writeText(row.schema) }]
+      return [
+        { label: 'New Table…', icon: Plus, onSelect: () => s.newTable(row.connectionId, row.schema) },
+        { label: 'Copy Name', icon: Copy, onSelect: () => void navigator.clipboard.writeText(row.schema) }
+      ]
     }
     return []
   }

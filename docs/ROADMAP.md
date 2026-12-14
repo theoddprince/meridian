@@ -64,7 +64,7 @@ The local toolchain is already present: Node 24, npm 11 and git.
 - Streamed, virtualized result grid with sorting/filtering, multiple result sets, execution messages/DBMS_OUTPUT, and copy-as (CSV/JSON/INSERT).
 - Transaction control: auto-commit toggle, commit/rollback, and a warning when transactions are left uncommitted.
 
-**M3: Object Editors & Data Editing (week 10–13)**
+**M3: Object Editors & Data Editing (week 10–13)** ✅ Done. SQLite and PostgreSQL are verified locally (driver suite and end-to-end); the same catalog and source round-trip checks cover MySQL, SQL Server and Oracle in the CI `integration` job.
 - Table viewer/editor: columns, constraints, indexes, DDL tab, and inline data editing with pending-changes review → generated DML.
 - Visual "create/alter table" designers that generate previewable DDL.
 - Source editors for views, procedures and packages (Oracle spec/body), with compile and error markers.

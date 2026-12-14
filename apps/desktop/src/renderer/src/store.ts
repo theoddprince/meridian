@@ -29,6 +29,23 @@ export function registerEditorHooks(hooks: EditorHooks): void {
   editorHooks = hooks
 }
 
+/** What the store needs from object tabs (table data, designers, source editors), registered the same way. */
+export interface ObjectHooks {
+  /** Asks about pending edits, then closes the tabs and their sessions. False if the user cancelled. */
+  requestClose(tabIds: string[]): Promise<boolean>
+  sessionsLost(): void
+}
+let objectHooks: ObjectHooks = {
+  requestClose: async (ids) => {
+    for (const id of ids) useStore.getState().removeTab(id)
+    return true
+  },
+  sessionsLost: () => undefined
+}
+export function registerObjectHooks(hooks: ObjectHooks): void {
+  objectHooks = hooks
+}
+
 export type Load<T> = { status: 'loading' } | { status: 'ready'; items: T } | { status: 'error'; error: string }
 
 export interface Session {
@@ -40,6 +57,8 @@ export type Tab =
   | { id: 'welcome'; kind: 'welcome' }
   | { id: string; kind: 'object'; connectionId: string; object: SchemaObject }
   | { id: string; kind: 'sql'; connectionId: string }
+  /** The designer for a new table in a schema. */
+  | { id: string; kind: 'design'; connectionId: string; schema: string }
 
 export type Dialog =
   | { kind: 'connection'; editing?: ConnectionSummary }
@@ -60,6 +79,18 @@ export type Dialog =
     }
   | { kind: 'value'; title: string; value: string }
   | { kind: 'snippet'; id?: number; name: string; body: string; description?: string; onSaved?: () => void }
+  | {
+      kind: 'review'
+      title: string
+      intro: string
+      sql: string
+      /** Shown in red above the script, e.g. for a production connection. */
+      warning?: string
+      confirmLabel: string
+      resolve: (ok: boolean) => void
+    }
+
+let designSeq = 0
 
 /** Separator for composite keys; cannot occur in database identifiers typed by users. */
 const SEP = '\u0001'
@@ -104,6 +135,8 @@ interface State {
   removeTab(id: string): void
   /** Opens a SQL editor on a connection, connecting first if needed. */
   openEditor(connectionId: string): void
+  /** Opens the designer for a new table in a schema. */
+  newTable(connectionId: string, schema: string): void
   setActiveTab(id: string): void
   openDialog(d: Dialog): void
   closeDialog(): void
@@ -207,6 +240,10 @@ export const useStore = create<State>()((set, get) => {
         .tabs.filter((t) => t.kind === 'sql' && t.connectionId === connectionId)
         .map((t) => t.id)
       if (editorTabs.length && !(await editorHooks.requestClose(editorTabs))) return
+      const objectTabs = get()
+        .tabs.filter((t) => (t.kind === 'object' || t.kind === 'design') && t.connectionId === connectionId)
+        .map((t) => t.id)
+      if (objectTabs.length && !(await objectHooks.requestClose(objectTabs))) return
       const session = get().sessions[connectionId]
       set((s) => {
         const sessions = { ...s.sessions }
@@ -261,11 +298,12 @@ export const useStore = create<State>()((set, get) => {
         objects: {},
         columns: {},
         // SQL editors stay open with their text; they reconnect on the next run.
-        tabs: s.tabs.filter((t) => t.kind !== 'object'),
+        tabs: s.tabs.filter((t) => t.kind === 'welcome' || t.kind === 'sql'),
         activeTab: s.tabs.some((t) => t.id === s.activeTab && t.kind === 'sql') ? s.activeTab : 'welcome',
         notice: { kind: 'error', text: `${reason} All connections were closed.` }
       }))
       editorHooks.sessionsLost(reason)
+      objectHooks.sessionsLost()
     },
 
     setExpanded(nodeId, open) {
@@ -316,6 +354,7 @@ export const useStore = create<State>()((set, get) => {
       if (id === 'welcome') return
       const tab = get().tabs.find((t) => t.id === id)
       if (tab?.kind === 'sql') void editorHooks.requestClose([id])
+      else if (tab?.kind === 'object' || tab?.kind === 'design') void objectHooks.requestClose([id])
       else get().removeTab(id)
     },
 
@@ -340,6 +379,11 @@ export const useStore = create<State>()((set, get) => {
       }
       set({ pendingEditor: connectionId })
       void get().connect(connectionId)
+    },
+
+    newTable(connectionId, schema) {
+      const id = key('design', connectionId, schema, String(++designSeq))
+      get().addTab({ id, kind: 'design', connectionId, schema })
     },
 
     setActiveTab: (activeTab) => set({ activeTab }),

@@ -168,6 +168,76 @@ export interface ColumnInfo {
   defaultValue?: string | null
   primaryKey: boolean
   position: number
+  /** Filled in by the database: identity, AUTO_INCREMENT, serial, SQLite INTEGER PRIMARY KEY. */
+  identity?: boolean
+  /** Computed (generated) column; never written. */
+  generated?: boolean
+  comment?: string | null
+}
+
+export type ConstraintType = 'primary' | 'unique' | 'foreign' | 'check'
+
+export interface ConstraintInfo {
+  name: string
+  type: ConstraintType
+  columns: string[]
+  /** Foreign keys: the referenced table and columns. */
+  refSchema?: string
+  refTable?: string
+  refColumns?: string[]
+  onDelete?: string
+  onUpdate?: string
+  /** Check constraints: the condition. */
+  definition?: string
+}
+
+export interface IndexInfo {
+  name: string
+  /** Column names, or expressions for function-based indexes. */
+  columns: string[]
+  unique: boolean
+  /** The index that backs the primary key. */
+  primary: boolean
+  /** Access method or index type when it is not the default (gin, BITMAP, CLUSTERED…). */
+  type?: string
+  /** The engine's own CREATE INDEX text, when it provides one (PostgreSQL). */
+  definition?: string
+  /** The constraint this index enforces, when its name differs from the index's own. */
+  constraint?: string
+}
+
+/** Everything the table viewer and designer show about one table. */
+export interface TableDetails {
+  columns: ColumnInfo[]
+  constraints: ConstraintInfo[]
+  indexes: IndexInfo[]
+  comment?: string | null
+}
+
+/** One editable unit of an object's source: Oracle packages have a spec and a body. */
+export interface SourcePart {
+  label: string
+  /** A complete statement that replaces the object, e.g. CREATE OR REPLACE …. */
+  text: string
+  /** Engine type name used to look up compile errors (Oracle: "PACKAGE BODY"). */
+  type?: string
+}
+
+export interface ObjectSource {
+  parts: SourcePart[]
+  /** Statements to run first in the compiling session (e.g. switching the current schema). */
+  setup?: string[]
+  /** Shown above the editor, e.g. that MySQL drops and recreates routines. */
+  note?: string
+}
+
+/** A compile error the server stored for an object (Oracle USER_ERRORS). Lines are 1-based. */
+export interface CompileError {
+  line: number
+  column: number
+  message: string
+  /** "ERROR" or "WARNING". */
+  severity: string
 }
 
 /** How a column's values are displayed, aligned and written as SQL literals. */
@@ -239,3 +309,15 @@ export interface TestResult {
   elapsedMs: number
   error?: string
 }
+
+export {
+  columnSql,
+  constraintSql,
+  createIndexSql,
+  createTableSql,
+  qualifiedName,
+  quoteIdent,
+  tableDdl,
+  type ColumnDef,
+  type TableDesign
+} from './ddl'
