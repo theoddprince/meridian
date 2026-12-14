@@ -4,7 +4,7 @@ A professional, cross-platform database development and administration IDE for *
 
 **Supported engines:** Oracle · PostgreSQL · SQL Server · MySQL / MariaDB · SQLite
 
-> Status: **M3 done (Object Editors & Data Editing)**. Next: M4 (Performance & DBA Tools). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
+> Status: **M4 done (Performance & DBA Tools)**. Next: M5 (Productivity Power Features). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
 
 ## Architecture
 
@@ -28,6 +28,7 @@ A professional, cross-platform database development and administration IDE for *
 | --------------------------------------- | ------------------------ | --------------- |
 | Run statement at cursor (or selection)  | Ctrl+Enter               | ⌘Enter          |
 | Run script                              | F5 or Ctrl+Shift+Enter   | F5 or ⌘⇧Enter   |
+| Explain plan / Explain Analyze          | Ctrl+E / Ctrl+Shift+E    | ⌘E / ⌘⇧E        |
 | Format SQL                              | Shift+Alt+F              | ⇧⌥F             |
 | New editor / open / save / save as      | Ctrl+N / O / S / Shift+S | ⌘N / O / S / ⇧S |
 | Copy cells / with headers (result grid) | Ctrl+C / Ctrl+Shift+C    | ⌘C / ⌘⇧C        |
@@ -54,6 +55,22 @@ and **New Table…**).
 
 Oracle sessions use ISO date formats (`YYYY-MM-DD HH24:MI:SS`), so dates read from the grid can be written back
 exactly.
+
+## Performance and DBA tools
+
+- **Explain** (Ctrl+E) shows the estimated plan of the statement at the cursor as a tree: operation, object,
+  conditions, cost, estimated rows, and each step's own share of the cost. **Analyze** (Ctrl+Shift+E; PostgreSQL,
+  SQL Server, MySQL 8.0.18+) runs the statement to add actual rows, loops and time, flags estimates that are off
+  by 10× or more, and rolls back anything the statement changed. **Raw** shows the engine's own output
+  (JSON, tree text, showplan XML or DBMS_XPLAN).
+- **Server Monitor** (toolbar, or right-click a connection) opens on its own session:
+  - **Dashboard**: live statistics every 2 seconds over the last 3 minutes (sessions, commits, rows, reads, …);
+    counters are shown as rates per second. A table view lists the same values.
+  - **Sessions**: who is connected and what they run, which session blocks which, and Cancel / Kill
+    (SQL Server can only end whole sessions).
+  - **Locks**: locks held and awaited by other sessions.
+  - **Top SQL**: statements by total time (PostgreSQL needs the `pg_stat_statements` extension; Oracle
+    needs access to the V$ views).
 
 ## Development
 

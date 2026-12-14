@@ -1,11 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
-import { Eye, EyeOff, FileCode2, FolderOpen, Plug, Plus, RefreshCw, Search, Unplug, X } from 'lucide-react'
+import {
+  Activity,
+  Eye,
+  EyeOff,
+  FileCode2,
+  FolderOpen,
+  Network,
+  Plug,
+  Plus,
+  RefreshCw,
+  Search,
+  Unplug,
+  X
+} from 'lucide-react'
 import type { AppInfo, WorkerHealth } from '@meridian/ipc-contract'
 import { ENGINE_IDS, ENGINES, ENVIRONMENTS } from '@meridian/core'
 import { call, message, on } from './api'
 import { ConnectionTree } from './components/ConnectionTree'
 import { Dialogs } from './components/Dialogs'
 import { EngineBadge } from './components/icons'
+import { MonitorTab } from './monitor/MonitorTab'
 import { ObjectTab } from './objects/ObjectTab'
 import { tabDirty, useObjects } from './objects/objects'
 import { useEditors } from './editor/editors'
@@ -215,8 +229,29 @@ export function App(): React.JSX.Element {
           >
             <FolderOpen size={14} /> Open
           </button>
-          <button disabled title="Explain Plan (coming in M4)">
-            Explain Plan
+          <button
+            disabled={activeTab?.kind !== 'sql'}
+            onClick={() => activeTab?.kind === 'sql' && void useEditors.getState().explain(activeTab.id, false)}
+            title={
+              activeTab?.kind === 'sql'
+                ? 'Show the plan of the statement at the cursor (Ctrl+E)'
+                : 'Open a SQL editor to explain a statement'
+            }
+          >
+            <Network size={14} /> Explain Plan
+          </button>
+          <button
+            disabled={!editorTarget || !st.sessions[editorTarget.id] || !ENGINES[editorTarget.engine].monitor}
+            onClick={() => editorTarget && st.openMonitor(editorTarget.id)}
+            title={
+              editorTarget && !ENGINES[editorTarget.engine].monitor
+                ? 'SQLite has no server to monitor'
+                : editorTarget && st.sessions[editorTarget.id]
+                  ? `Sessions, locks, top SQL and live statistics of ${editorTarget.name}`
+                  : 'Connect first'
+            }
+          >
+            <Activity size={14} /> Monitor
           </button>
         </nav>
       </header>
@@ -282,7 +317,9 @@ export function App(): React.JSX.Element {
                     ? editorTitle(t.id)
                     : t.kind === 'design'
                       ? `New table in ${t.schema}`
-                      : undefined
+                      : t.kind === 'monitor'
+                        ? 'Server monitor'
+                        : undefined
               }
             >
               {t.kind !== 'welcome' && <TabEnv connectionId={t.connectionId} />}
@@ -290,6 +327,10 @@ export function App(): React.JSX.Element {
                 'Welcome'
               ) : t.kind === 'sql' ? (
                 <EditorTabLabel id={t.id} />
+              ) : t.kind === 'monitor' ? (
+                <>
+                  <Activity size={12} /> Monitor
+                </>
               ) : (
                 <ObjectTabLabel id={t.id} label={t.kind === 'object' ? t.object.name : 'New table'} />
               )}
@@ -311,6 +352,8 @@ export function App(): React.JSX.Element {
         <div className="tab-body">
           {activeTab?.kind === 'sql' ? (
             <SqlEditor key={activeTab.id} tabId={activeTab.id} />
+          ) : activeTab?.kind === 'monitor' ? (
+            <MonitorTab key={activeTab.id} tabId={activeTab.id} />
           ) : activeTab?.kind === 'object' || activeTab?.kind === 'design' ? (
             <ObjectTab key={activeTab.id} tabId={activeTab.id} />
           ) : (

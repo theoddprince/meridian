@@ -11,13 +11,18 @@ import type {
   ConnectionSecrets,
   ConnectionSummary,
   ExecError,
+  ExplainResult,
+  LockInfo,
   ObjectKind,
   ObjectSource,
   SchemaInfo,
   SchemaObject,
+  ServerMetric,
+  ServerSession,
   StatementResult,
   TableDetails,
-  TestResult
+  TestResult,
+  TopStatement
 } from '@meridian/core'
 
 export interface AppInfo {
@@ -93,6 +98,10 @@ export type ApplyOutcome =
   | { ok: true; rowsAffected: (number | null)[]; elapsedMs: number; messages: string[] }
   | { ok: false; index: number; error: ExecError; elapsedMs: number; messages: string[] }
 
+/** Outcome of EXPLAIN; errors are data so their position reaches the editor. */
+export type ExplainOutcome =
+  { ok: true; result: ExplainResult; elapsedMs: number } | { ok: false; error: ExecError; elapsedMs: number }
+
 export interface HistoryEntry {
   id: number
   connectionId: string
@@ -152,6 +161,16 @@ export interface InvokeChannels {
   'exec:fetch': { args: [sessionId: string, cursorId: string, count: number]; result: FetchOutcome }
   'exec:cancel': { args: [sessionId: string]; result: void }
   'exec:apply': { args: [sessionId: string, statements: ApplyStatement[]]; result: ApplyOutcome }
+  'exec:explain': {
+    args: [sessionId: string, sql: string, binds: BindValue[], analyze: boolean]
+    result: ExplainOutcome
+  }
+
+  'monitor:sessions': { args: [sessionId: string]; result: ServerSession[] }
+  'monitor:kill': { args: [sessionId: string, target: string, what: 'query' | 'session']; result: void }
+  'monitor:locks': { args: [sessionId: string]; result: LockInfo[] }
+  'monitor:top': { args: [sessionId: string, limit: number]; result: TopStatement[] }
+  'monitor:metrics': { args: [sessionId: string]; result: ServerMetric[] }
   /** Returns whether a transaction is still open afterwards. */
   'tx:autocommit': { args: [sessionId: string, on: boolean]; result: boolean }
   'tx:commit': { args: [sessionId: string]; result: boolean }
@@ -200,6 +219,12 @@ export const INVOKE_CHANNELS = [
   'exec:fetch',
   'exec:cancel',
   'exec:apply',
+  'exec:explain',
+  'monitor:sessions',
+  'monitor:kill',
+  'monitor:locks',
+  'monitor:top',
+  'monitor:metrics',
   'tx:autocommit',
   'tx:commit',
   'tx:rollback',
@@ -279,6 +304,12 @@ export interface WorkerMethods {
   source: { params: { sessionId: string; object: SchemaObject }; result: ObjectSource }
   errors: { params: { sessionId: string; object: SchemaObject; type: string }; result: CompileError[] }
   apply: { params: { sessionId: string; statements: ApplyStatement[] }; result: ApplyOutcome }
+  explain: { params: { sessionId: string; sql: string; binds: BindValue[]; analyze: boolean }; result: ExplainOutcome }
+  sessions: { params: { sessionId: string }; result: ServerSession[] }
+  kill: { params: { sessionId: string; target: string; what: 'query' | 'session' }; result: void }
+  locks: { params: { sessionId: string }; result: LockInfo[] }
+  top: { params: { sessionId: string; limit: number }; result: TopStatement[] }
+  metrics: { params: { sessionId: string }; result: ServerMetric[] }
 }
 
 export type WorkerMethod = keyof WorkerMethods

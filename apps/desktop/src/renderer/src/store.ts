@@ -59,6 +59,8 @@ export type Tab =
   | { id: string; kind: 'sql'; connectionId: string }
   /** The designer for a new table in a schema. */
   | { id: string; kind: 'design'; connectionId: string; schema: string }
+  /** Server monitor: dashboard, sessions, locks and top statements of a connection. */
+  | { id: string; kind: 'monitor'; connectionId: string }
 
 export type Dialog =
   | { kind: 'connection'; editing?: ConnectionSummary }
@@ -137,6 +139,8 @@ interface State {
   openEditor(connectionId: string): void
   /** Opens the designer for a new table in a schema. */
   newTable(connectionId: string, schema: string): void
+  /** Opens (or shows) the server monitor of a connected connection. */
+  openMonitor(connectionId: string): void
   setActiveTab(id: string): void
   openDialog(d: Dialog): void
   closeDialog(): void
@@ -384,6 +388,14 @@ export const useStore = create<State>()((set, get) => {
     newTable(connectionId, schema) {
       const id = key('design', connectionId, schema, String(++designSeq))
       get().addTab({ id, kind: 'design', connectionId, schema })
+    },
+
+    openMonitor(connectionId) {
+      if (!get().sessions[connectionId]) {
+        get().notify('info', 'Connect first to monitor the server.')
+        return
+      }
+      get().addTab({ id: key('monitor', connectionId), kind: 'monitor', connectionId })
     },
 
     setActiveTab: (activeTab) => set({ activeTab }),

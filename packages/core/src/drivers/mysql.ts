@@ -6,14 +6,19 @@ import type {
   CompileError,
   ConstraintInfo,
   IndexInfo,
+  LockInfo,
   ObjectKind,
   ObjectSource,
   QueryColumn,
   QueryResult,
   SchemaInfo,
   SchemaObject,
-  TableDetails
+  ServerMetric,
+  ServerSession,
+  TableDetails,
+  TopStatement
 } from '../index'
+import { mysqlJsonPlan, mysqlTreePlan, type ExplainResult } from '../plan'
 import { tlsOptions } from './tls'
 import {
   DbError,
@@ -27,7 +32,8 @@ import {
   type DbSession,
   type Execution,
   type Row,
-  type SessionFactory
+  type SessionFactory,
+  withoutTerminator
 } from './types'
 
 const SYSTEM_SCHEMAS = new Set(['mysql', 'information_schema', 'performance_schema', 'sys'])
@@ -467,6 +473,172 @@ class MysqlSession implements DbSession {
 
   async compileErrors(): Promise<CompileError[]> {
     return []
+  }
+
+  async explain(sql: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult> {
+    await this.closeOpen()
+    const values: unknown[] = []
+    for (const b of binds) values[Number(b.name.slice(1)) - 1] = b.value ?? null
+    const stmt = withoutTerminator(sql)
+    const first = async (text: string): Promise<string> => {
+      try {
+        const [rows] = await this.conn.query({ sql: text, rowsAsArray: true }, values)
+        return str((rows as unknown[][])[0]?.[0])
+      } catch (e) {
+        throw mysqlError(e)
+      }
+    }
+    if (analyze) {
+      // EXPLAIN ANALYZE runs the statement; undo its changes, keeping any transaction already open.
+      const inTx = this.inTransaction || (this.core.serverStatus & SERVER_STATUS_IN_TRANS) !== 0
+      await this.conn.query(inTx ? 'SAVEPOINT meridian_explain' : 'START TRANSACTION')
+      let text: string
+      try {
+        text = await first(`EXPLAIN ANALYZE ${stmt}`)
+      } catch (e) {
+        if (
+          (e as { code?: string }).code === 'ER_PARSE_ERROR' &&
+          /^EXPLAIN ANALYZE/i.test(String((e as Error).message ?? ''))
+        ) {
+          throw new Error('EXPLAIN ANALYZE needs MySQL 8.0.18 or later.', { cause: e })
+        }
+        throw e
+      } finally {
+        await this.conn.query(inTx ? 'ROLLBACK TO SAVEPOINT meridian_explain' : 'ROLLBACK').catch(() => undefined)
+      }
+      return {
+        plans: mysqlTreePlan(text),
+        raw: text,
+        analyzed: true,
+        note: 'The statement ran to measure it; its changes were rolled back.'
+      }
+    }
+    try {
+      const text = await first(`EXPLAIN FORMAT=TREE ${stmt}`)
+      return { plans: mysqlTreePlan(text), raw: text, analyzed: false }
+    } catch (e) {
+      // MariaDB and MySQL before 8.0.16 have no TREE format; JSON works on both.
+      const json = JSON.parse(
+        await first(`EXPLAIN FORMAT=JSON ${stmt}`).catch((e2: unknown) => {
+          throw (e as { code?: string }).code === 'ER_PARSE_ERROR' ? e2 : e
+        })
+      ) as unknown
+      return { plans: mysqlJsonPlan(json), raw: JSON.stringify(json, null, 2), analyzed: false }
+    }
+  }
+
+  async listSessions(): Promise<ServerSession[]> {
+    const rows = await this.all(
+      `SELECT ID AS id, USER AS user, HOST AS host, DB AS db, COMMAND AS command, TIME AS time, STATE AS state,
+              INFO AS info, ID = CONNECTION_ID() AS cur
+       FROM information_schema.PROCESSLIST ORDER BY ID`
+    )
+    // Row-lock waits (MySQL 8 sys schema); older servers simply show no blockers.
+    const waits = await this.all('SELECT waiting_pid, blocking_pid FROM sys.innodb_lock_waits').catch(() => [] as Row[])
+    return rows
+      .filter((r) => str(r['command']) !== 'Daemon')
+      .map((r) => {
+        const id = str(r['id'])
+        return {
+          id,
+          user: optStr(r['user']) ?? undefined,
+          database: optStr(r['db']) ?? undefined,
+          client: optStr(r['host']) ?? undefined,
+          state: str(r['command']) === 'Sleep' ? 'idle' : str(r['command']).toLowerCase(),
+          wait: optStr(r['state']) || undefined,
+          sql: optStr(r['info']) ?? undefined,
+          durationMs: Number(r['time'] ?? 0) * 1000,
+          blockedBy: waits.filter((w) => str(w['waiting_pid']) === id).map((w) => str(w['blocking_pid'])),
+          current: Number(r['cur']) === 1
+        }
+      })
+  }
+
+  async killSession(id: string, what: 'query' | 'session'): Promise<void> {
+    if (!/^\d+$/.test(id)) throw new Error(`Not a MySQL connection id: ${id}`)
+    await this.conn.query(`${what === 'query' ? 'KILL QUERY' : 'KILL'} ${id}`)
+  }
+
+  async listLocks(): Promise<LockInfo[]> {
+    let rows: Row[]
+    try {
+      rows = await this.all(
+        `SELECT t.PROCESSLIST_ID AS pid, l.OBJECT_SCHEMA AS sch, l.OBJECT_NAME AS obj, l.INDEX_NAME AS ix,
+                l.LOCK_TYPE AS type, l.LOCK_MODE AS mode, l.LOCK_STATUS AS status
+         FROM performance_schema.data_locks l
+         JOIN performance_schema.threads t ON t.THREAD_ID = l.THREAD_ID
+         WHERE t.PROCESSLIST_ID IS NOT NULL AND t.PROCESSLIST_ID <> CONNECTION_ID()
+         ORDER BY l.LOCK_STATUS = 'GRANTED', t.PROCESSLIST_ID`
+      )
+    } catch (e) {
+      throw new Error(`Lock information needs MySQL 8 with performance_schema (${errorMessage(e)}).`, { cause: e })
+    }
+    return rows.map((r) => ({
+      sessionId: str(r['pid']),
+      object: optStr(r['obj'])
+        ? `${str(r['sch'])}.${str(r['obj'])}${optStr(r['ix']) ? ` (${str(r['ix'])})` : ''}`
+        : undefined,
+      type: str(r['type']).toLowerCase(),
+      mode: str(r['mode']),
+      granted: str(r['status']) === 'GRANTED'
+    }))
+  }
+
+  async topStatements(limit: number): Promise<TopStatement[]> {
+    let rows: Row[]
+    try {
+      // Timers are in picoseconds.
+      rows = await this.all(
+        `SELECT DIGEST_TEXT AS sql_text, COUNT_STAR AS calls, SUM_TIMER_WAIT / 1e9 AS total_ms,
+                AVG_TIMER_WAIT / 1e9 AS mean_ms, SUM_ROWS_SENT + SUM_ROWS_AFFECTED AS row_count
+         FROM performance_schema.events_statements_summary_by_digest
+         WHERE DIGEST_TEXT IS NOT NULL ORDER BY SUM_TIMER_WAIT DESC LIMIT ?`,
+        [limit]
+      )
+    } catch (e) {
+      throw new Error(`Statement statistics need performance_schema (${errorMessage(e)}).`, { cause: e })
+    }
+    return rows.map((r) => ({
+      sql: str(r['sql_text']),
+      calls: Number(r['calls']),
+      totalMs: Number(r['total_ms']),
+      meanMs: Number(r['mean_ms']),
+      rows: Number(r['row_count'])
+    }))
+  }
+
+  async serverMetrics(): Promise<ServerMetric[]> {
+    const rows = await this.all('SHOW GLOBAL STATUS')
+    const v = new Map(rows.map((r) => [str(r['Variable_name']).toLowerCase(), Number(str(r['Value']))]))
+    const m = (key: string, label: string, kind: ServerMetric['kind'], unit?: ServerMetric['unit']): ServerMetric => ({
+      key,
+      label,
+      value: v.get(key) ?? 0,
+      kind,
+      unit
+    })
+    return [
+      m('threads_connected', 'Sessions', 'gauge'),
+      m('threads_running', 'Active sessions', 'gauge'),
+      m('questions', 'Statements', 'counter'),
+      m('com_commit', 'Commits', 'counter'),
+      m('com_rollback', 'Rollbacks', 'counter'),
+      m('innodb_rows_read', 'Rows read', 'counter'),
+      {
+        key: 'rows_written',
+        label: 'Rows written',
+        kind: 'counter',
+        value:
+          (v.get('innodb_rows_inserted') ?? 0) +
+          (v.get('innodb_rows_updated') ?? 0) +
+          (v.get('innodb_rows_deleted') ?? 0)
+      },
+      m('innodb_buffer_pool_read_requests', 'Reads from buffer pool', 'counter'),
+      m('innodb_buffer_pool_reads', 'Reads from disk', 'counter'),
+      m('bytes_received', 'Bytes received', 'counter', 'bytes'),
+      m('bytes_sent', 'Bytes sent', 'counter', 'bytes'),
+      m('slow_queries', 'Slow queries', 'counter')
+    ]
   }
 
   async close(): Promise<void> {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Cell, ExecError, StatementResult } from '@meridian/core'
 import type {
   ApplyOutcome,
+  ExplainOutcome,
   ExecOutcome,
   FetchOutcome,
   WorkerHealth,
@@ -260,6 +261,27 @@ const handlers: Handlers = {
   schemas: ({ sessionId }) => state(sessionId).session.listSchemas(),
   objects: ({ sessionId, schema, kind }) => state(sessionId).session.listObjects(schema, kind),
   columns: ({ sessionId, schema, table }) => state(sessionId).session.listColumns(schema, table),
+  explain: ({ sessionId, sql, binds, analyze }) => {
+    const st = state(sessionId)
+    return st.queue.run(async (): Promise<ExplainOutcome> => {
+      await closeExecution(st)
+      const start = performance.now()
+      try {
+        const result = await st.session.explain(sql, binds, analyze)
+        return { ok: true, result, elapsedMs: performance.now() - start }
+      } catch (e) {
+        return { ok: false, error: execError(e), elapsedMs: performance.now() - start }
+      }
+    })
+  },
+
+  // The server monitor's own session runs nothing else, so its reads need no queue; kill must not wait.
+  sessions: ({ sessionId }) => state(sessionId).session.listSessions(),
+  kill: ({ sessionId, target, what }) => state(sessionId).session.killSession(target, what),
+  locks: ({ sessionId }) => state(sessionId).session.listLocks(),
+  top: ({ sessionId, limit }) => state(sessionId).session.topStatements(limit),
+  metrics: ({ sessionId }) => state(sessionId).session.serverMetrics(),
+
   // Reads for object tabs are queued: they share the tab's session with its data and change scripts.
   describe: ({ sessionId, schema, table }) => {
     const st = state(sessionId)

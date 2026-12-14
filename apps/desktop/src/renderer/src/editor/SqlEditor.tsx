@@ -14,13 +14,16 @@ import {
   Undo2,
   WandSparkles,
   Check,
-  Puzzle
+  Puzzle,
+  Network,
+  Gauge
 } from 'lucide-react'
-import { ENVIRONMENTS } from '@meridian/core'
+import { ENGINES, ENVIRONMENTS } from '@meridian/core'
 import { useStore } from '../store'
 import { EngineBadge } from '../components/icons'
 import { useEditors, type LogEntry } from './editors'
 import { editorFor, getModel, monaco, registerEditor, saveViewState, viewState } from './monaco'
+import { PlanView } from './PlanView'
 import { ResultGrid } from './ResultGrid'
 import { SidePanel } from './SidePanel'
 
@@ -73,6 +76,22 @@ export function SqlEditor({ tabId }: { tabId: string }): React.JSX.Element | nul
       contextMenuGroupId: 'navigation',
       contextMenuOrder: 1,
       run: run('script')
+    })
+    editor.addAction({
+      id: 'meridian.explain',
+      label: 'Explain Plan',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyE],
+      contextMenuGroupId: 'navigation',
+      contextMenuOrder: 2,
+      run: () => void useEditors.getState().explain(tabId, false)
+    })
+    editor.addAction({
+      id: 'meridian.explainAnalyze',
+      label: 'Explain Analyze',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyE],
+      contextMenuGroupId: 'navigation',
+      contextMenuOrder: 3,
+      run: () => void useEditors.getState().explain(tabId, true)
     })
     const changes = model.onDidChangeContent(() => {
       useEditors.getState().markDirty(tabId)
@@ -141,6 +160,22 @@ export function SqlEditor({ tabId }: { tabId: string }): React.JSX.Element | nul
         <button disabled={!busy} onClick={() => void actions.cancel(tabId)} title="Cancel the running statement">
           <Square size={12} /> Cancel
         </button>
+        <button
+          disabled={busy}
+          onClick={() => void actions.explain(tabId, false)}
+          title={`Show the estimated plan of the statement at the cursor (${MOD}E)`}
+        >
+          <Network size={13} /> Explain
+        </button>
+        {ENGINES[connection.engine].explainAnalyze && (
+          <button
+            disabled={busy}
+            onClick={() => void actions.explain(tabId, true)}
+            title={`Run the statement and show the actual plan; changes are rolled back (${MOD}Shift+E)`}
+          >
+            <Gauge size={13} /> Analyze
+          </button>
+        )}
         <span className="toolbar-sep" />
         <label className="toggle" title="Commit every statement automatically">
           <input
@@ -228,6 +263,16 @@ export function SqlEditor({ tabId }: { tabId: string }): React.JSX.Element | nul
                   </span>
                 </button>
               ))}
+              {ed.plan && (
+                <button
+                  role="tab"
+                  aria-selected={ed.activeResult === 'plan'}
+                  className={`result-tab ${ed.activeResult === 'plan' ? 'active' : ''}`}
+                  onClick={() => actions.setActiveResult(tabId, 'plan')}
+                >
+                  <Network size={12} /> Plan
+                </button>
+              )}
               <button
                 role="tab"
                 aria-selected={ed.activeResult === 'messages'}
@@ -252,6 +297,8 @@ export function SqlEditor({ tabId }: { tabId: string }): React.JSX.Element | nul
                 onFetchMore={() => void useEditors.getState().fetchMore(tabId, activeResult.id)}
                 onFetchAll={() => void useEditors.getState().fetchMore(tabId, activeResult.id, true)}
               />
+            ) : ed.activeResult === 'plan' && ed.plan ? (
+              <PlanView key={`${ed.plan.sql}${ed.plan.status}`} plan={ed.plan} />
             ) : (
               <Messages log={ed.log} onClear={() => actions.clearLog(tabId)} />
             )}

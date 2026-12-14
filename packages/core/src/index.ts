@@ -14,6 +14,10 @@ export interface EngineInfo {
   /** Word the engine uses for a schema-level namespace, as shown in the tree. */
   schemaNoun: string
   kinds: readonly ObjectKind[]
+  /** EXPLAIN can run the statement and report actual rows and times. */
+  explainAnalyze: boolean
+  /** Has server sessions, locks and statistics to monitor (SQLite runs inside the app). */
+  monitor: boolean
 }
 
 export const ENGINES: Record<EngineId, EngineInfo> = {
@@ -21,30 +25,44 @@ export const ENGINES: Record<EngineId, EngineInfo> = {
     label: 'Oracle',
     defaultPort: 1521,
     schemaNoun: 'Schema',
-    kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'package', 'trigger']
+    kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'package', 'trigger'],
+    explainAnalyze: false,
+    monitor: true
   },
   postgres: {
     label: 'PostgreSQL',
     defaultPort: 5432,
     defaultUser: 'postgres',
     schemaNoun: 'Schema',
-    kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'trigger']
+    kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'trigger'],
+    explainAnalyze: true,
+    monitor: true
   },
   mssql: {
     label: 'SQL Server',
     defaultPort: 1433,
     defaultUser: 'sa',
     schemaNoun: 'Schema',
-    kinds: ['table', 'view', 'index', 'sequence', 'procedure', 'function', 'trigger']
+    kinds: ['table', 'view', 'index', 'sequence', 'procedure', 'function', 'trigger'],
+    explainAnalyze: true,
+    monitor: true
   },
   mysql: {
     label: 'MySQL / MariaDB',
     defaultPort: 3306,
     defaultUser: 'root',
     schemaNoun: 'Database',
-    kinds: ['table', 'view', 'index', 'procedure', 'function', 'trigger']
+    kinds: ['table', 'view', 'index', 'procedure', 'function', 'trigger'],
+    explainAnalyze: true,
+    monitor: true
   },
-  sqlite: { label: 'SQLite', schemaNoun: 'Database', kinds: ['table', 'view', 'index', 'trigger'] }
+  sqlite: {
+    label: 'SQLite',
+    schemaNoun: 'Database',
+    kinds: ['table', 'view', 'index', 'trigger'],
+    explainAnalyze: false,
+    monitor: false
+  }
 }
 
 export const ENGINE_IDS = Object.keys(ENGINES) as EngineId[]
@@ -303,6 +321,56 @@ export interface ExecError {
   code?: string
 }
 
+/** A connection to the server, as the session browser lists it. */
+export interface ServerSession {
+  /** What killSession takes: the pid, SPID, thread id, or "sid,serial#" on Oracle. */
+  id: string
+  user?: string
+  database?: string
+  program?: string
+  client?: string
+  /** active, idle, idle in transaction, sleeping, … as the engine words it. */
+  state?: string
+  wait?: string
+  /** The statement running now, or the last one. */
+  sql?: string
+  /** How long the current statement (or state) has lasted. */
+  durationMs?: number
+  /** Sessions this one waits for. */
+  blockedBy: string[]
+  /** The session Meridian uses to read this list. */
+  current: boolean
+}
+
+export interface LockInfo {
+  sessionId: string
+  /** The locked table or other object, when the engine names one. */
+  object?: string
+  /** relation, row, page, transactionid, … */
+  type: string
+  mode: string
+  /** False while the session waits for the lock. */
+  granted: boolean
+}
+
+/** A statement from the server's statistics (pg_stat_statements, query stats, digest summaries, V$SQLAREA). */
+export interface TopStatement {
+  sql: string
+  calls: number | null
+  totalMs: number | null
+  meanMs: number | null
+  rows: number | null
+}
+
+/** A server statistic. Counters only ever grow; the dashboard charts their rate per second. */
+export interface ServerMetric {
+  key: string
+  label: string
+  value: number
+  kind: 'gauge' | 'counter'
+  unit?: 'count' | 'bytes' | 'percent' | 'ms'
+}
+
 export interface TestResult {
   ok: boolean
   serverVersion?: string
@@ -321,3 +389,15 @@ export {
   type ColumnDef,
   type TableDesign
 } from './ddl'
+export {
+  mssqlPlan,
+  mysqlJsonPlan,
+  mysqlTreePlan,
+  oraclePlan,
+  parseXml,
+  postgresPlan,
+  sqlitePlan,
+  type ExplainResult,
+  type OraclePlanRow,
+  type PlanNode
+} from './plan'

@@ -7,15 +7,20 @@ import type {
   ConnectionSecrets,
   EngineId,
   ExecError,
+  LockInfo,
   ObjectKind,
   ObjectSource,
   QueryColumn,
   QueryResult,
   SchemaInfo,
   SchemaObject,
+  ServerMetric,
+  ServerSession,
   TableDetails,
+  TopStatement,
   ValueKind
 } from '../index'
+import type { ExplainResult } from '../plan'
 
 /** One result of a running statement: rows to pull, or a count of affected rows. */
 export interface RawResult {
@@ -61,6 +66,18 @@ export interface DbSession {
   objectSource(object: SchemaObject): Promise<ObjectSource>
   /** Errors stored by the last compile of one part (Oracle); other engines report errors when the statement fails. */
   compileErrors(object: SchemaObject, type: string): Promise<CompileError[]>
+  /**
+   * The execution plan of a statement. With `analyze` the statement really runs (engines that support it);
+   * anything it changes is rolled back.
+   */
+  explain(sql: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult>
+  listSessions(): Promise<ServerSession[]>
+  /** Cancels a session's running statement ("query") or ends the session. */
+  killSession(id: string, what: 'query' | 'session'): Promise<void>
+  listLocks(): Promise<LockInfo[]>
+  /** The statements that took the most time in total, from the server's statistics. */
+  topStatements(limit: number): Promise<TopStatement[]>
+  serverMetrics(): Promise<ServerMetric[]>
   close(): Promise<void>
 }
 
@@ -419,4 +436,11 @@ function balanced(sql: string, open: number): { text: string; end: number } | nu
     }
   }
   return null
+}
+
+/** A statement without its trailing semicolon, as EXPLAIN wraps it. */
+export const withoutTerminator = (sql: string): string => sql.trim().replace(/;\s*$/, '')
+
+export async function noMonitor(): Promise<never> {
+  throw new Error('SQLite runs inside Meridian, so there are no server sessions, locks or statistics to monitor.')
 }

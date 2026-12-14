@@ -7,15 +7,20 @@ import type {
   ConnectionConfig,
   ConstraintInfo,
   IndexInfo,
+  LockInfo,
   ObjectKind,
   ObjectSource,
   QueryColumn,
   QueryResult,
   SchemaInfo,
   SchemaObject,
+  ServerMetric,
+  ServerSession,
   SourcePart,
-  TableDetails
+  TableDetails,
+  TopStatement
 } from '../index'
+import { oraclePlan, type ExplainResult } from '../plan'
 import {
   bool,
   DbError,
@@ -29,7 +34,8 @@ import {
   type Execution,
   type RawResult,
   type Row,
-  type SessionFactory
+  type SessionFactory,
+  withoutTerminator
 } from './types'
 
 /**
@@ -131,6 +137,20 @@ const OBJECT_TYPES: Partial<Record<ObjectKind, string>> = {
   procedure: 'PROCEDURE',
   function: 'FUNCTION',
   package: 'PACKAGE'
+}
+
+/** Lock modes in V$LOCK. */
+const LOCK_MODES = ['none', 'null', 'row share', 'row exclusive', 'share', 'share row exclusive', 'exclusive']
+
+/** Monitoring reads V$ views, which need privileges many accounts lack: say which. */
+function monitorError(e: unknown): unknown {
+  const msg = errorMessage(e)
+  if (/ORA-00942|ORA-01031/.test(msg)) {
+    return new Error(
+      `Your account cannot read the V$ views this needs (${msg.split('\n')[0]}). Ask a DBA for SELECT_CATALOG_ROLE or SELECT ANY DICTIONARY.`
+    )
+  }
+  return e
 }
 
 /** Builds the connect string for the chosen connection type. Exported for unit tests. */
@@ -577,6 +597,188 @@ class OracleSession implements DbSession {
       parts.push({ label, type, text: `CREATE OR REPLACE ${text.trimEnd()}\n/\n` })
     }
     return { setup, parts }
+  }
+
+  async explain(sql: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult> {
+    if (analyze)
+      throw new Error('Oracle shows the estimated plan here; use DBMS_XPLAN.DISPLAY_CURSOR for actual statistics.')
+    void binds // EXPLAIN PLAN does not need bind values.
+    await this.closeOpen()
+    const id = `MX${Date.now().toString(36).toUpperCase()}`
+    // EXPLAIN PLAN writes PLAN_TABLE: clean up, and commit only if no transaction of the user's was open.
+    const hadTransaction = Boolean(this.conn.transactionInProgress)
+    try {
+      try {
+        await this.conn.execute(`EXPLAIN PLAN SET STATEMENT_ID = '${id}' FOR ${withoutTerminator(sql)}`)
+      } catch (e) {
+        throw oracleError(e, sql)
+      }
+      const rows = await this.all(
+        `SELECT id AS "id", parent_id AS "parent_id", operation AS "operation", options AS "options",
+                object_owner AS "owner", object_name AS "object", cost AS "cost", cardinality AS "rows",
+                access_predicates AS "access", filter_predicates AS "filter"
+         FROM plan_table WHERE statement_id = :1 ORDER BY id`,
+        [id]
+      )
+      const text = await this.all(
+        `SELECT plan_table_output AS "line" FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', :1, 'TYPICAL'))`,
+        [id]
+      )
+      return {
+        plans: oraclePlan(
+          rows.map((r) => ({
+            id: Number(r['id']),
+            parentId: r['parent_id'] === null ? null : Number(r['parent_id']),
+            operation: str(r['operation']),
+            options: optStr(r['options']),
+            objectOwner: optStr(r['owner']),
+            objectName: optStr(r['object']),
+            cost: r['cost'] === null ? null : Number(r['cost']),
+            cardinality: r['rows'] === null ? null : Number(r['rows']),
+            accessPredicates: optStr(r['access']),
+            filterPredicates: optStr(r['filter'])
+          }))
+        ),
+        raw: text.map((r) => str(r['line'])).join('\n'),
+        analyzed: false
+      }
+    } finally {
+      await this.conn.execute('DELETE FROM plan_table WHERE statement_id = :1', [id]).catch(() => undefined)
+      if (!hadTransaction) await this.conn.commit().catch(() => undefined)
+    }
+  }
+
+  async listSessions(): Promise<ServerSession[]> {
+    let rows: Row[]
+    try {
+      rows = await this.all(`
+        SELECT s.sid AS "sid", s.serial# AS "serial", s.username AS "username", s.program AS "program",
+               s.machine AS "machine", s.status AS "status", s.state AS "state", s.event AS "event",
+               q.sql_text AS "sql_text", s.last_call_et * 1000 AS "ms", s.blocking_session AS "blocker",
+               CASE WHEN s.sid = SYS_CONTEXT('USERENV', 'SID') THEN 1 ELSE 0 END AS "cur"
+        FROM v$session s
+        LEFT JOIN v$sql q ON q.sql_id = s.sql_id AND q.child_number = s.sql_child_number
+        WHERE s.type = 'USER'
+        ORDER BY s.sid`)
+    } catch (e) {
+      throw monitorError(e)
+    }
+    const idOf = new Map(rows.map((r) => [str(r['sid']), `${str(r['sid'])},${str(r['serial'])}`]))
+    return rows.map((r) => {
+      const blocker = optStr(r['blocker'])
+      return {
+        id: `${str(r['sid'])},${str(r['serial'])}`,
+        user: optStr(r['username']) ?? undefined,
+        program: optStr(r['program']) ?? undefined,
+        client: optStr(r['machine']) ?? undefined,
+        state: str(r['status']).toLowerCase(),
+        wait: str(r['state']) === 'WAITING' ? (optStr(r['event']) ?? undefined) : undefined,
+        sql: optStr(r['sql_text']) ?? undefined,
+        durationMs: Number(r['ms'] ?? 0),
+        blockedBy: blocker ? [idOf.get(blocker) ?? blocker] : [],
+        current: bool(r['cur'])
+      }
+    })
+  }
+
+  async killSession(id: string, what: 'query' | 'session'): Promise<void> {
+    if (!/^\d+,\d+$/.test(id)) throw new Error(`Not an Oracle session id ("sid,serial#"): ${id}`)
+    try {
+      await this.conn.execute(
+        what === 'query' ? `ALTER SYSTEM CANCEL SQL '${id}'` : `ALTER SYSTEM KILL SESSION '${id}' IMMEDIATE`
+      )
+    } catch (e) {
+      if (/ORA-01031/.test(errorMessage(e)))
+        throw new Error('Your account lacks the ALTER SYSTEM privilege needed to end sessions.', { cause: e })
+      throw e
+    }
+  }
+
+  async listLocks(): Promise<LockInfo[]> {
+    let rows: Row[]
+    try {
+      rows = await this.all(`
+        SELECT l.sid AS "sid", s.serial# AS "serial", l.type AS "type", l.lmode AS "lmode", l.request AS "request",
+               o.owner || '.' || o.object_name AS "obj"
+        FROM v$lock l
+        JOIN v$session s ON s.sid = l.sid
+        LEFT JOIN all_objects o ON l.type = 'TM' AND o.object_id = l.id1
+        WHERE l.type IN ('TM', 'TX', 'UL') AND l.sid <> SYS_CONTEXT('USERENV', 'SID')
+        ORDER BY l.request DESC, l.sid`)
+    } catch (e) {
+      throw monitorError(e)
+    }
+    return rows.map((r) => {
+      const request = Number(r['request'] ?? 0)
+      const held = Number(r['lmode'] ?? 0)
+      return {
+        sessionId: `${str(r['sid'])},${str(r['serial'])}`,
+        object: optStr(r['obj']) ?? undefined,
+        type: { TM: 'table', TX: 'transaction', UL: 'user' }[str(r['type'])] ?? str(r['type']),
+        mode: LOCK_MODES[request > 0 ? request : held] ?? String(request || held),
+        granted: request === 0
+      }
+    })
+  }
+
+  async topStatements(limit: number): Promise<TopStatement[]> {
+    let rows: Row[]
+    try {
+      rows = await this.all(
+        `SELECT * FROM (
+           SELECT sql_text AS "sql_text", executions AS "calls", elapsed_time / 1000 AS "total_ms",
+                  elapsed_time / 1000 / NULLIF(executions, 0) AS "mean_ms", rows_processed AS "row_count"
+           FROM v$sqlarea ORDER BY elapsed_time DESC
+         ) WHERE ROWNUM <= :1`,
+        [limit]
+      )
+    } catch (e) {
+      throw monitorError(e)
+    }
+    return rows.map((r) => ({
+      sql: str(r['sql_text']),
+      calls: Number(r['calls']),
+      totalMs: Number(r['total_ms']),
+      meanMs: r['mean_ms'] === null ? null : Number(r['mean_ms']),
+      rows: Number(r['row_count'])
+    }))
+  }
+
+  async serverMetrics(): Promise<ServerMetric[]> {
+    let stats: Row[]
+    let sessions: Row[]
+    try {
+      stats = await this.all(
+        `SELECT name AS "name", value AS "value" FROM v$sysstat
+         WHERE name IN ('user commits', 'user rollbacks', 'execute count', 'session logical reads',
+                        'physical reads', 'redo size', 'parse count (hard)')`
+      )
+      sessions = await this.all(
+        `SELECT COUNT(*) AS "total", SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS "active"
+         FROM v$session WHERE type = 'USER'`
+      )
+    } catch (e) {
+      throw monitorError(e)
+    }
+    const v = new Map(stats.map((r) => [str(r['name']), Number(r['value'])]))
+    const c = (name: string, label: string, unit?: ServerMetric['unit']): ServerMetric => ({
+      key: name,
+      label,
+      value: v.get(name) ?? 0,
+      kind: 'counter',
+      unit
+    })
+    return [
+      { key: 'sessions', label: 'Sessions', value: Number(sessions[0]?.['total'] ?? 0), kind: 'gauge' },
+      { key: 'active', label: 'Active sessions', value: Number(sessions[0]?.['active'] ?? 0), kind: 'gauge' },
+      c('execute count', 'Executions'),
+      c('user commits', 'Commits'),
+      c('user rollbacks', 'Rollbacks'),
+      c('session logical reads', 'Logical reads'),
+      c('physical reads', 'Physical reads'),
+      c('parse count (hard)', 'Hard parses'),
+      c('redo size', 'Redo', 'bytes')
+    ]
   }
 
   async compileErrors(o: SchemaObject, type: string): Promise<CompileError[]> {

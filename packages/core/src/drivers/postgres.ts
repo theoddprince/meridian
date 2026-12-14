@@ -8,6 +8,7 @@ import type {
   ConnectionConfig,
   ConstraintInfo,
   IndexInfo,
+  LockInfo,
   ConnectionSecrets,
   ObjectKind,
   ObjectSource,
@@ -15,8 +16,12 @@ import type {
   QueryResult,
   SchemaInfo,
   SchemaObject,
-  TableDetails
+  ServerMetric,
+  ServerSession,
+  TableDetails,
+  TopStatement
 } from '../index'
+import { postgresPlan, type ExplainResult } from '../plan'
 import { tlsOptions } from './tls'
 import {
   bool,
@@ -31,7 +36,8 @@ import {
   type Execution,
   type RawResult,
   type Row,
-  type SessionFactory
+  type SessionFactory,
+  withoutTerminator
 } from './types'
 
 const RELKINDS: Partial<Record<ObjectKind, string[]>> = {
@@ -528,6 +534,156 @@ class PostgresSession implements DbSession {
 
   async compileErrors(): Promise<CompileError[]> {
     return []
+  }
+
+  async explain(sql: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult> {
+    await this.closeOpen()
+    const values: unknown[] = []
+    for (const b of binds) values[Number(b.name.slice(1)) - 1] = b.value ?? null
+    const text = `EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${withoutTerminator(sql)}`
+    const run = async (): Promise<unknown> => {
+      try {
+        return (await this.client.query({ text, values, rowMode: 'array' })).rows[0]?.[0]
+      } catch (e) {
+        throw pgError(e)
+      }
+    }
+    let out: unknown
+    if (analyze) {
+      // ANALYZE runs the statement: undo whatever it changed, keeping any transaction already open.
+      const inTx = this.client.getTransactionStatus() !== 'I'
+      await this.client.query(inTx ? 'SAVEPOINT meridian_explain' : 'BEGIN')
+      try {
+        out = await run()
+      } finally {
+        await this.client.query(inTx ? 'ROLLBACK TO SAVEPOINT meridian_explain' : 'ROLLBACK').catch(() => undefined)
+        if (inTx) await this.client.query('RELEASE SAVEPOINT meridian_explain').catch(() => undefined)
+      }
+    } else out = await run()
+    const json = typeof out === 'string' ? JSON.parse(out) : out
+    return {
+      plans: postgresPlan(json),
+      raw: JSON.stringify(json, null, 2),
+      analyzed: analyze,
+      note: analyze ? 'The statement ran to measure it; its changes were rolled back.' : undefined
+    }
+  }
+
+  async listSessions(): Promise<ServerSession[]> {
+    const rows = await this.all(`
+      SELECT a.pid, a.usename, a.datname, a.application_name, host(a.client_addr) AS client, a.state,
+             CASE WHEN a.wait_event IS NOT NULL THEN a.wait_event_type || ': ' || a.wait_event END AS wait,
+             a.query,
+             EXTRACT(EPOCH FROM now() - CASE WHEN a.state = 'active' THEN a.query_start ELSE a.state_change END) * 1000 AS ms,
+             pg_blocking_pids(a.pid)::text[] AS blocked_by,
+             a.pid = pg_backend_pid() AS current
+      FROM pg_stat_activity a
+      WHERE a.backend_type = 'client backend'
+      ORDER BY a.pid`)
+    return rows.map((r) => ({
+      id: str(r['pid']),
+      user: optStr(r['usename']) ?? undefined,
+      database: optStr(r['datname']) ?? undefined,
+      program: optStr(r['application_name']) || undefined,
+      client: optStr(r['client']) ?? undefined,
+      state: optStr(r['state']) ?? undefined,
+      wait: optStr(r['wait']) ?? undefined,
+      sql: optStr(r['query']) || undefined,
+      durationMs: r['ms'] === null ? undefined : Number(r['ms']),
+      blockedBy: (r['blocked_by'] as string[] | null) ?? [],
+      current: bool(r['current'])
+    }))
+  }
+
+  async killSession(id: string, what: 'query' | 'session'): Promise<void> {
+    const fn = what === 'query' ? 'pg_cancel_backend' : 'pg_terminate_backend'
+    const r = await this.all(`SELECT ${fn}($1::int) AS ok`, [id])
+    if (!bool(r[0]?.['ok'])) throw new Error(`Session ${id} was not found, or you may not signal it.`)
+  }
+
+  async listLocks(): Promise<LockInfo[]> {
+    const rows = await this.all(`
+      SELECT l.pid, l.locktype, l.mode, l.granted,
+             COALESCE(n.nspname || '.' || c.relname, l.transactionid::text, l.virtualxid) AS obj
+      FROM pg_locks l
+      LEFT JOIN pg_class c ON c.oid = l.relation
+      LEFT JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE l.pid IS NOT NULL AND l.pid <> pg_backend_pid() AND l.locktype <> 'virtualxid'
+      ORDER BY l.granted, l.pid`)
+    return rows.map((r) => ({
+      sessionId: str(r['pid']),
+      object: optStr(r['obj']) ?? undefined,
+      type: str(r['locktype']),
+      mode: str(r['mode']),
+      granted: bool(r['granted'])
+    }))
+  }
+
+  async topStatements(limit: number): Promise<TopStatement[]> {
+    // PostgreSQL 13 renamed total_time to total_exec_time.
+    const query = (total: string, mean: string): Promise<Row[]> =>
+      this.all(
+        `SELECT query, calls, ${total} AS total_ms, ${mean} AS mean_ms, rows
+         FROM pg_stat_statements ORDER BY ${total} DESC LIMIT $1`,
+        [limit]
+      )
+    let rows: Row[]
+    try {
+      rows = await query('total_exec_time', 'mean_exec_time').catch((e: unknown) => {
+        if ((e as { code?: string }).code === '42703') return query('total_time', 'mean_time')
+        throw e
+      })
+    } catch (e) {
+      const code = (e as { code?: string }).code
+      if (code === '42P01' || code === '55000') {
+        throw new Error(
+          'pg_stat_statements is not available. Add it to shared_preload_libraries, restart the server and run CREATE EXTENSION pg_stat_statements.',
+          { cause: e }
+        )
+      }
+      throw e
+    }
+    return rows.map((r) => ({
+      sql: str(r['query']),
+      calls: Number(r['calls']),
+      totalMs: Number(r['total_ms']),
+      meanMs: Number(r['mean_ms']),
+      rows: Number(r['rows'])
+    }))
+  }
+
+  async serverMetrics(): Promise<ServerMetric[]> {
+    const r =
+      (
+        await this.all(`
+        SELECT (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend') AS sessions,
+               (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND state = 'active') AS active,
+               (SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock') AS waiting,
+               sum(xact_commit) AS commits, sum(xact_rollback) AS rollbacks,
+               sum(tup_returned + tup_fetched) AS rows_read, sum(tup_inserted + tup_updated + tup_deleted) AS rows_written,
+               sum(blks_hit) AS cache_reads, sum(blks_read) AS disk_reads,
+               pg_database_size(current_database()) AS db_size
+        FROM pg_stat_database`)
+      )[0] ?? {}
+    const m = (key: string, label: string, kind: ServerMetric['kind'], unit?: ServerMetric['unit']): ServerMetric => ({
+      key,
+      label,
+      value: Number(r[key] ?? 0),
+      kind,
+      unit
+    })
+    return [
+      m('sessions', 'Sessions', 'gauge'),
+      m('active', 'Active sessions', 'gauge'),
+      m('waiting', 'Waiting on locks', 'gauge'),
+      m('commits', 'Commits', 'counter'),
+      m('rollbacks', 'Rollbacks', 'counter'),
+      m('rows_read', 'Rows read', 'counter'),
+      m('rows_written', 'Rows written', 'counter'),
+      m('cache_reads', 'Blocks from cache', 'counter'),
+      m('disk_reads', 'Blocks from disk', 'counter'),
+      m('db_size', 'Database size', 'gauge', 'bytes')
+    ]
   }
 
   async close(): Promise<void> {
