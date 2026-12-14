@@ -31,7 +31,7 @@ const tree = (label: string): Locator => page.locator(`.tree-row[data-label="${l
 const toast = (): Locator => page.locator('.toast')
 
 function query<T>(file: string, sql: string): T[] {
-  const db = new DatabaseSync(file)
+  const db = new DatabaseSync(file, { timeout: 5000 })
   try {
     return db.prepare(sql).all() as T[]
   } finally {

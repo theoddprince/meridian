@@ -42,9 +42,9 @@ const pending = async (): Promise<string> => {
   return (await badge.count()) ? ((await badge.textContent()) ?? '') : ''
 }
 
-/** Reads the SQLite file directly, as another program would. */
+/** Reads the SQLite file directly, as another program would (waiting out a lock the app holds briefly). */
 function sqlite<T>(sql: string): T[] {
-  const db = new DatabaseSync(sqliteFile)
+  const db = new DatabaseSync(sqliteFile, { timeout: 5000 })
   try {
     return db.prepare(sql).all() as T[]
   } finally {
