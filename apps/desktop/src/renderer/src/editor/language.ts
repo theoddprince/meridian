@@ -11,7 +11,7 @@ import { identifierChainAt, quoteIdent, sameIdent, statementAt, tableRefs } from
 import { call } from '../api'
 import { key, useStore } from '../store'
 import { useEditors } from './editors'
-import { formatSql, monaco, tabIdOf } from './monaco'
+import { formatSql, monaco, PART_SEP, tabIdOf } from './monaco'
 
 const COMMON_KEYWORDS =
   `SELECT FROM WHERE AND OR NOT IN IS NULL LIKE BETWEEN EXISTS AS ON JOIN INNER LEFT RIGHT FULL OUTER CROSS
@@ -116,9 +116,12 @@ function contextOf(
   model: monaco.editor.ITextModel
 ): { connection: ConnectionSummary; sessionReady: boolean } | undefined {
   const tabId = tabIdOf(model)
-  const ed = tabId ? useEditors.getState().editors[tabId] : undefined
   const st = useStore.getState()
-  const connection = ed ? st.connections.find((c) => c.id === ed.connectionId) : undefined
+  // A SQL editor, or an object tab's source editor (model id "<tab id><PART_SEP><part>").
+  const connectionId =
+    (tabId && useEditors.getState().editors[tabId]?.connectionId) ??
+    st.tabs.flatMap((t) => (t.kind !== 'welcome' && t.id === tabId?.split(PART_SEP)[0] ? [t.connectionId] : []))[0]
+  const connection = connectionId ? st.connections.find((c) => c.id === connectionId) : undefined
   return connection ? { connection, sessionReady: Boolean(st.sessions[connection.id]) } : undefined
 }
 

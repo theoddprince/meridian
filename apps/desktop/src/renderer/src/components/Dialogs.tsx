@@ -24,7 +24,58 @@ export function Dialogs(): React.JSX.Element | null {
       return <ValueDialog {...dialog} />
     case 'snippet':
       return <SnippetDialog {...dialog} />
+    case 'review':
+      return <ReviewDialog {...dialog} />
   }
+}
+
+/** Shows a generated script before it runs. */
+function ReviewDialog({
+  title,
+  intro,
+  sql,
+  warning,
+  confirmLabel,
+  resolve
+}: {
+  title: string
+  intro: string
+  sql: string
+  warning?: string
+  confirmLabel: string
+  resolve: (ok: boolean) => void
+}): React.JSX.Element {
+  const closeDialog = useStore((s) => s.closeDialog)
+  const done = (ok: boolean): void => {
+    closeDialog()
+    resolve(ok)
+  }
+  return (
+    <Modal
+      title={title}
+      width={760}
+      onClose={() => done(false)}
+      onSubmit={() => done(true)}
+      footer={
+        <>
+          <button type="button" onClick={() => void navigator.clipboard.writeText(sql)}>
+            Copy SQL
+          </button>
+          <span className="spacer" />
+          <button type="button" onClick={() => done(false)}>
+            Cancel
+          </button>
+          <button type="submit" className={warning ? 'danger-button' : 'primary'}>
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <p>{intro}</p>
+      {warning && <p className="review-warning">{warning}</p>}
+      <textarea className="value-view review-sql" readOnly value={sql} rows={14} aria-label="Generated SQL" />
+    </Modal>
+  )
 }
 
 function ChoiceDialog({

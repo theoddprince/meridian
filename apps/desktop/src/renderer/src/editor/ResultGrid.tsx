@@ -1,6 +1,19 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ArrowUp, ClipboardCopy, Download, ListEnd, LoaderCircle, Search, X } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ClipboardCopy,
+  Download,
+  ListEnd,
+  LoaderCircle,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Undo2,
+  X
+} from 'lucide-react'
 import type { Cell, EngineId, QueryColumn } from '@meridian/core'
 import { quoteIdent, tableRefs, toCsv, toInsert, toJson, toTsv } from '@meridian/sql-tools'
 import { ContextMenu, type MenuItem } from '../components/ContextMenu'
@@ -12,6 +25,20 @@ const HEADER_H = 26
 const CHAR_W = 7.2
 
 type Pos = { r: number; c: number }
+
+/** Editing support for a table's data. Row numbers index `result.rows`; new rows come after the fetched ones. */
+export interface GridEditing {
+  /** Per column: false when the column cannot be written. */
+  writable: boolean[]
+  rowState(row: number): 'inserted' | 'deleted' | 'changed' | undefined
+  /** The cell differs from what the database holds. */
+  cellChanged(row: number, col: number): boolean
+  /** Text typed into a cell, or null for NULL. Returns an error message to keep the editor open. */
+  onEdit(row: number, col: number, text: string | null): string | null
+  onDelete(rows: number[]): void
+  onRevert(rows: number[]): void
+  onInsert(): void
+}
 type Sort = { col: number; dir: 1 | -1 } | null
 
 function cellText(v: Cell): string {
@@ -52,12 +79,19 @@ export function ResultGrid({
   result,
   engine,
   onFetchMore,
-  onFetchAll
+  onFetchAll,
+  editing,
+  tableName: fixedTableName,
+  toolbarExtra
 }: {
   result: ResultSet
   engine: EngineId
   onFetchMore: () => void
   onFetchAll: () => void
+  editing?: GridEditing
+  /** The table the rows come from, for "Copy as INSERT"; read from the SQL when absent. */
+  tableName?: string
+  toolbarExtra?: React.ReactNode
 }): React.JSX.Element {
   const { columns, rows, version } = result
   const [sort, setSort] = useState<Sort>(null)
@@ -67,6 +101,8 @@ export function ResultGrid({
   const [anchor, setAnchor] = useState<Pos | null>(null)
   const [focus, setFocus] = useState<Pos | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
+  /** The cell being edited (view position) and the text in its editor. */
+  const [editor, setEditor] = useState<{ r: number; c: number; text: string; error?: string } | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
   const notify = useStore((s) => s.notify)
@@ -139,6 +175,7 @@ export function ResultGrid({
   }
 
   const tableName = (): string => {
+    if (fixedTableName) return fixedTableName
     const ref = tableRefs(result.sql, engine)[0]
     if (!ref) return 'table_name'
     return [ref.schema, ref.name]
@@ -208,6 +245,23 @@ export function ResultGrid({
       return
     }
     if (!focus) return
+    if (editing) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && mod) {
+        e.preventDefault()
+        editing.onDelete(selectedRows())
+        return
+      }
+      if (e.key === 'F2' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault()
+        startEdit(focus)
+        return
+      }
+      if (e.key.length === 1 && !mod && !e.altKey && canEdit(focus)) {
+        e.preventDefault()
+        startEdit(focus, e.key)
+        return
+      }
+    }
     const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 300) / ROW_H) - 2)
     const moves: Record<string, Pos> = {
       ArrowDown: { r: focus.r + 1, c: focus.c },
@@ -234,6 +288,58 @@ export function ResultGrid({
     setFocus(p)
     if (!e.shiftKey) setAnchor(p)
     scrollTo(p)
+  }
+
+  /** Fetched-row numbers (indexes into result.rows) of the selected rows, or of the focused cell's row. */
+  const selectedRows = (): number[] => {
+    const out: number[] = []
+    const r1 = sel?.r1 ?? focus?.r
+    const r2 = sel?.r2 ?? focus?.r
+    if (r1 === undefined || r2 === undefined) return out
+    for (let r = r1; r <= r2; r++) {
+      const i = view[r]
+      if (i !== undefined) out.push(i)
+    }
+    return out
+  }
+
+  const canEdit = (p: Pos): boolean => {
+    const row = view[p.r]
+    return Boolean(editing?.writable[p.c]) && row !== undefined && editing?.rowState(row) !== 'deleted'
+  }
+
+  const startEdit = (p: Pos, initial?: string): void => {
+    if (!canEdit(p)) return
+    const v = rowAt(p.r)[p.c]
+    setEditor({ r: p.r, c: p.c, text: initial ?? (v === null || v === undefined ? '' : cellText(v)) })
+    scrollTo(p)
+  }
+
+  /** Commits the editor's text; returns false when the value was refused. */
+  const commitEdit = (value: string | null = editor?.text ?? null): boolean => {
+    if (!editor || !editing) return true
+    const row = view[editor.r]
+    if (row === undefined) {
+      setEditor(null)
+      return true
+    }
+    const error = editing.onEdit(row, editor.c, value)
+    if (error) {
+      setEditor({ ...editor, error })
+      return false
+    }
+    setEditor(null)
+    scrollRef.current?.focus({ preventScroll: true })
+    return true
+  }
+
+  const setNull = (): void => {
+    if (!editing || !sel) return
+    for (let r = sel.r1; r <= sel.r2; r++) {
+      const row = view[r]
+      if (row === undefined) continue
+      for (let c = sel.c1; c <= sel.c2; c++) if (canEdit({ r, c })) editing.onEdit(row, c, null)
+    }
   }
 
   useEffect(() => {
@@ -290,8 +396,40 @@ export function ResultGrid({
     e.preventDefault()
     const single = sel && sel.r1 === sel.r2 && sel.c1 === sel.c2 ? { r: sel.r1, c: sel.c1 } : null
     const scope = sel ? 'selected rows' : 'all rows'
+    const editItems: MenuItem[] = editing
+      ? [
+          {
+            label: 'Edit cell',
+            icon: Pencil,
+            onSelect: () => single && startEdit(single),
+            disabled: !single || !canEdit(single)
+          },
+          { label: 'Set to NULL', onSelect: setNull, disabled: !sel },
+          { label: 'Add row', icon: Plus, onSelect: editing.onInsert },
+          {
+            label: 'Delete selected rows',
+            icon: Trash2,
+            danger: true,
+            onSelect: () => editing.onDelete(selectedRows()),
+            disabled: !sel
+          },
+          {
+            label: 'Revert selected rows',
+            icon: Undo2,
+            onSelect: () => editing.onRevert(selectedRows()),
+            disabled: !sel
+          }
+        ]
+      : []
     const items: MenuItem[] = [
-      { label: 'Copy', icon: ClipboardCopy, onSelect: () => copySelection(false), disabled: !sel },
+      ...editItems,
+      {
+        label: 'Copy',
+        icon: ClipboardCopy,
+        onSelect: () => copySelection(false),
+        disabled: !sel,
+        separatorBefore: editItems.length > 0
+      },
       { label: 'Copy with headers', onSelect: () => copySelection(true), disabled: !sel },
       { label: `Copy ${scope} as CSV`, onSelect: () => copyAs('csv'), separatorBefore: true },
       { label: `Copy ${scope} as JSON`, onSelect: () => copyAs('json') },
@@ -338,6 +476,7 @@ export function ResultGrid({
         </span>
         {result.fetching && <LoaderCircle size={13} className="spin muted" />}
         <span className="spacer" />
+        {toolbarExtra}
         {result.cursorId && (
           <>
             <button onClick={onFetchMore} disabled={result.fetching} title="Fetch the next 500 rows">
@@ -414,11 +553,13 @@ export function ResultGrid({
 
           {virtualRows.map((vr) => {
             const row = rowAt(vr.index)
+            const rowIndex = view[vr.index] ?? 0
             const rowSelected = sel && vr.index >= sel.r1 && vr.index <= sel.r2
+            const state = editing?.rowState(rowIndex)
             return (
               <div
                 key={vr.index}
-                className={`grid-row ${vr.index % 2 ? 'odd' : ''}`}
+                className={`grid-row ${vr.index % 2 ? 'odd' : ''} ${state ? `row-${state}` : ''}`}
                 role="row"
                 style={{ top: HEADER_H + vr.start, width: totalW, height: ROW_H }}
               >
@@ -427,28 +568,66 @@ export function ResultGrid({
                   style={{ width: rowNumW }}
                   onMouseDown={(e) => rowDown(e, vr.index)}
                 >
-                  {(view[vr.index] ?? 0) + 1}
+                  {state === 'inserted' ? '+' : rowIndex + 1}
                 </div>
                 {colV.getVirtualItems().map((vc) => {
-                  const v = row[vc.index] ?? null
+                  const raw = row[vc.index]
+                  // In a new row, a value never set is left to the column default.
+                  const isDefault = raw === undefined && state === 'inserted'
+                  const v = raw ?? null
                   const col = columns[vc.index]
                   const inSel = rowSelected && sel && vc.index >= sel.c1 && vc.index <= sel.c2
                   const isFocus = focus?.r === vr.index && focus.c === vc.index
+                  const changed = editing?.cellChanged(rowIndex, vc.index)
                   const text = displayText(v)
+                  if (editor && editor.r === vr.index && editor.c === vc.index) {
+                    return (
+                      <CellEditor
+                        key={vc.index}
+                        left={rowNumW + vc.start}
+                        width={Math.max(vc.size, 120)}
+                        text={editor.text}
+                        error={editor.error}
+                        onChange={(text) => setEditor({ ...editor, text, error: undefined })}
+                        onCommit={(move) => {
+                          if (!commitEdit()) return
+                          if (move) {
+                            const p = {
+                              r: Math.min(view.length - 1, editor.r + (move === 'down' ? 1 : 0)),
+                              c: Math.min(columns.length - 1, editor.c + (move === 'right' ? 1 : 0))
+                            }
+                            setFocus(p)
+                            setAnchor(p)
+                            scrollTo(p)
+                          }
+                        }}
+                        onCancel={() => {
+                          setEditor(null)
+                          scrollRef.current?.focus({ preventScroll: true })
+                        }}
+                      />
+                    )
+                  }
                   return (
                     <div
                       key={vc.index}
                       role="gridcell"
                       className={`grid-cell ${col?.kind === 'number' || typeof v === 'number' ? 'num' : ''} ${
                         v === null ? 'null' : ''
-                      } ${inSel ? 'selected' : ''} ${isFocus ? 'focus' : ''}`}
+                      } ${inSel ? 'selected' : ''} ${isFocus ? 'focus' : ''} ${changed ? 'changed' : ''} ${
+                        editing && !editing.writable[vc.index] ? 'readonly' : ''
+                      }`}
                       style={{ left: rowNumW + vc.start, width: vc.size }}
                       title={text.length > 40 ? text.slice(0, 1000) : undefined}
                       onMouseDown={(e) => cellDown(e, { r: vr.index, c: vc.index })}
                       onMouseEnter={() => dragging.current && setFocus({ r: vr.index, c: vc.index })}
-                      onDoubleClick={() => showValue({ r: vr.index, c: vc.index })}
+                      onDoubleClick={() =>
+                        editing && canEdit({ r: vr.index, c: vc.index })
+                          ? startEdit({ r: vr.index, c: vc.index })
+                          : showValue({ r: vr.index, c: vc.index })
+                      }
                     >
-                      {v === null ? '(null)' : text}
+                      {isDefault ? '(default)' : v === null ? '(null)' : text}
                     </div>
                   )
                 })}
@@ -461,6 +640,66 @@ export function ResultGrid({
         )}
       </div>
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
+    </div>
+  )
+}
+
+/** The inline editor over a cell. Enter commits and moves down, Tab moves right, Escape cancels. */
+function CellEditor({
+  left,
+  width,
+  text,
+  error,
+  onChange,
+  onCommit,
+  onCancel
+}: {
+  left: number
+  width: number
+  text: string
+  error?: string
+  onChange: (text: string) => void
+  onCommit: (move?: 'down' | 'right') => void
+  onCancel: () => void
+}): React.JSX.Element {
+  const ref = useRef<HTMLInputElement>(null)
+  /** Set once Escape cancelled: the blur that follows must not commit. */
+  const cancelled = useRef(false)
+  useEffect(() => {
+    const input = ref.current
+    if (!input) return
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  }, [])
+  return (
+    <div className="grid-cell editing" style={{ left, width }} onMouseDown={(e) => e.stopPropagation()}>
+      <input
+        ref={ref}
+        value={text}
+        aria-label="Cell value"
+        aria-invalid={Boolean(error)}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => !cancelled.current && onCommit()}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            onCommit('down')
+          } else if (e.key === 'Tab') {
+            e.preventDefault()
+            onCommit('right')
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            cancelled.current = true
+            onCancel()
+          }
+        }}
+      />
+      {error && (
+        <div className="cell-error" role="alert">
+          {error}
+        </div>
+      )}
     </div>
   )
 }

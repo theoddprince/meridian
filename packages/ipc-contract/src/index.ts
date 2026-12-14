@@ -6,14 +6,17 @@ import type {
   BindValue,
   Cell,
   ColumnInfo,
+  CompileError,
   ConnectionConfig,
   ConnectionSecrets,
   ConnectionSummary,
   ExecError,
   ObjectKind,
+  ObjectSource,
   SchemaInfo,
   SchemaObject,
   StatementResult,
+  TableDetails,
   TestResult
 } from '@meridian/core'
 
@@ -76,6 +79,20 @@ export type FetchOutcome =
     }
   | { ok: false; error: ExecError; messages: string[]; transactionOpen: boolean }
 
+/** One statement of a change script; `expectRows` guards UPDATE and DELETE against rows changed meanwhile. */
+export interface ApplyStatement {
+  sql: string
+  expectRows?: number
+}
+
+/**
+ * Outcome of running a change script in one transaction: committed as a whole, or rolled back at the
+ * statement that failed. Oracle and MySQL commit each DDL statement on their own, so DDL there is not undone.
+ */
+export type ApplyOutcome =
+  | { ok: true; rowsAffected: (number | null)[]; elapsedMs: number; messages: string[] }
+  | { ok: false; index: number; error: ExecError; elapsedMs: number; messages: string[] }
+
 export interface HistoryEntry {
   id: number
   connectionId: string
@@ -134,6 +151,7 @@ export interface InvokeChannels {
   'exec:run': { args: [sessionId: string, sql: string, binds: BindValue[], pageSize: number]; result: ExecOutcome }
   'exec:fetch': { args: [sessionId: string, cursorId: string, count: number]; result: FetchOutcome }
   'exec:cancel': { args: [sessionId: string]; result: void }
+  'exec:apply': { args: [sessionId: string, statements: ApplyStatement[]]; result: ApplyOutcome }
   /** Returns whether a transaction is still open afterwards. */
   'tx:autocommit': { args: [sessionId: string, on: boolean]; result: boolean }
   'tx:commit': { args: [sessionId: string]; result: boolean }
@@ -159,6 +177,10 @@ export interface InvokeChannels {
   'meta:schemas': { args: [sessionId: string]; result: SchemaInfo[] }
   'meta:objects': { args: [sessionId: string, schema: string, kind: ObjectKind]; result: SchemaObject[] }
   'meta:columns': { args: [sessionId: string, schema: string, table: string]; result: ColumnInfo[] }
+  'meta:table': { args: [sessionId: string, schema: string, table: string]; result: TableDetails }
+  'meta:ddl': { args: [sessionId: string, object: SchemaObject]; result: string }
+  'meta:source': { args: [sessionId: string, object: SchemaObject]; result: ObjectSource }
+  'meta:errors': { args: [sessionId: string, object: SchemaObject, type: string]; result: CompileError[] }
 }
 
 export type InvokeChannel = keyof InvokeChannels
@@ -177,6 +199,7 @@ export const INVOKE_CHANNELS = [
   'exec:run',
   'exec:fetch',
   'exec:cancel',
+  'exec:apply',
   'tx:autocommit',
   'tx:commit',
   'tx:rollback',
@@ -191,7 +214,11 @@ export const INVOKE_CHANNELS = [
   'file:save',
   'meta:schemas',
   'meta:objects',
-  'meta:columns'
+  'meta:columns',
+  'meta:table',
+  'meta:ddl',
+  'meta:source',
+  'meta:errors'
 ] as const satisfies readonly InvokeChannel[]
 
 /** Events pushed from main to the renderer. */
@@ -247,6 +274,11 @@ export interface WorkerMethods {
   schemas: { params: { sessionId: string }; result: SchemaInfo[] }
   objects: { params: { sessionId: string; schema: string; kind: ObjectKind }; result: SchemaObject[] }
   columns: { params: { sessionId: string; schema: string; table: string }; result: ColumnInfo[] }
+  describe: { params: { sessionId: string; schema: string; table: string }; result: TableDetails }
+  ddl: { params: { sessionId: string; object: SchemaObject }; result: string }
+  source: { params: { sessionId: string; object: SchemaObject }; result: ObjectSource }
+  errors: { params: { sessionId: string; object: SchemaObject; type: string }; result: CompileError[] }
+  apply: { params: { sessionId: string; statements: ApplyStatement[] }; result: ApplyOutcome }
 }
 
 export type WorkerMethod = keyof WorkerMethods

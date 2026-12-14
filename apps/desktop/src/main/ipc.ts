@@ -155,6 +155,7 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
   })
   handle('exec:fetch', (sessionId, cursorId, count) => worker.call('fetch', { sessionId, cursorId, count }))
   handle('exec:cancel', (sessionId) => worker.call('cancel', { sessionId }))
+  handle('exec:apply', (sessionId, statements) => worker.call('apply', { sessionId, statements }))
   handle('tx:autocommit', (sessionId, on) => worker.call('autocommit', { sessionId, on }))
   handle('tx:commit', (sessionId) => worker.call('commit', { sessionId }))
   handle('tx:rollback', (sessionId) => worker.call('rollback', { sessionId }))
@@ -192,4 +193,8 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
   handle('meta:schemas', (sessionId) => worker.call('schemas', { sessionId }))
   handle('meta:objects', (sessionId, schema, kind) => worker.call('objects', { sessionId, schema, kind }))
   handle('meta:columns', (sessionId, schema, table) => worker.call('columns', { sessionId, schema, table }))
+  handle('meta:table', (sessionId, schema, table) => worker.call('describe', { sessionId, schema, table }))
+  handle('meta:ddl', (sessionId, object) => worker.call('ddl', { sessionId, object }))
+  handle('meta:source', (sessionId, object) => worker.call('source', { sessionId, object }))
+  handle('meta:errors', (sessionId, object, type) => worker.call('errors', { sessionId, object, type }))
 }

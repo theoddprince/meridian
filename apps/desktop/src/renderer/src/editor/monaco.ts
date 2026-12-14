@@ -73,6 +73,9 @@ const applyTheme = (): void => monaco.editor.setTheme(dark.matches ? 'meridian-d
 applyTheme()
 dark.addEventListener('change', applyTheme)
 
+/** Separates an object tab's id from the index of its source part in a model id. */
+export const PART_SEP = '\u0002'
+
 /** Model URI for an editor tab; language services find the tab (and its connection) from it. */
 export const modelUri = (tabId: string): monaco.Uri => monaco.Uri.from({ scheme: 'meridian', path: `/editor/${tabId}` })
 export const tabIdOf = (model: monaco.editor.ITextModel): string | undefined =>

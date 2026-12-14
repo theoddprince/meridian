@@ -6,7 +6,8 @@ import { call, message, on } from './api'
 import { ConnectionTree } from './components/ConnectionTree'
 import { Dialogs } from './components/Dialogs'
 import { EngineBadge } from './components/icons'
-import { ObjectView } from './components/ObjectView'
+import { ObjectTab } from './objects/ObjectTab'
+import { tabDirty, useObjects } from './objects/objects'
 import { useEditors } from './editor/editors'
 import { registerSqlLanguageServices } from './editor/language'
 import { SqlEditor } from './editor/SqlEditor'
@@ -88,7 +89,15 @@ export function App(): React.JSX.Element {
     })
     const offSave = on('menu:save-file', () => {
       const id = activeEditor()
-      if (id) void useEditors.getState().save(id)
+      if (id) return void useEditors.getState().save(id)
+      // In an object tab, Save means what the current view saves: data edits, source or the design.
+      const s = useStore.getState()
+      const objectTab = useObjects.getState().tabs[s.activeTab]
+      if (!objectTab) return
+      const objects = useObjects.getState()
+      if (objectTab.view === 'data') void objects.saveData(objectTab.id)
+      else if (objectTab.view === 'source') void objects.compile(objectTab.id)
+      else if (objectTab.view === 'design') void objects.applyDesign(objectTab.id)
     })
     const offSaveAs = on('menu:save-file-as', () => {
       const id = activeEditor()
@@ -100,9 +109,14 @@ export function App(): React.JSX.Element {
       void (async () => {
         try {
           const editors = Object.values(useEditors.getState().editors)
-          if (!editors.some((x) => x.txOpen || x.dirty)) return void (await call('app:close-reply', 'close'))
+          const objects = Object.values(useObjects.getState().tabs)
+          if (!editors.some((x) => x.txOpen || x.dirty) && !objects.some(tabDirty)) {
+            return void (await call('app:close-reply', 'close'))
+          }
           await call('app:close-reply', 'pending')
-          const ok = await useEditors.getState().requestClose(editors.map((x) => x.id))
+          const ok =
+            (await useEditors.getState().requestClose(editors.map((x) => x.id))) &&
+            (await useObjects.getState().requestClose(objects.map((x) => x.id)))
           await call('app:close-reply', ok ? 'close' : 'cancel')
         } catch {
           await call('app:close-reply', 'close').catch(() => undefined)
@@ -266,11 +280,19 @@ export function App(): React.JSX.Element {
                   ? `${t.object.schema}.${t.object.name}`
                   : t.kind === 'sql'
                     ? editorTitle(t.id)
-                    : undefined
+                    : t.kind === 'design'
+                      ? `New table in ${t.schema}`
+                      : undefined
               }
             >
-              {t.kind === 'sql' && <TabEnv connectionId={t.connectionId} />}
-              {t.kind === 'welcome' ? 'Welcome' : t.kind === 'object' ? t.object.name : <EditorTabLabel id={t.id} />}
+              {t.kind !== 'welcome' && <TabEnv connectionId={t.connectionId} />}
+              {t.kind === 'welcome' ? (
+                'Welcome'
+              ) : t.kind === 'sql' ? (
+                <EditorTabLabel id={t.id} />
+              ) : (
+                <ObjectTabLabel id={t.id} label={t.kind === 'object' ? t.object.name : 'New table'} />
+              )}
               {t.kind !== 'welcome' && (
                 <button
                   className="tab-close"
@@ -289,8 +311,8 @@ export function App(): React.JSX.Element {
         <div className="tab-body">
           {activeTab?.kind === 'sql' ? (
             <SqlEditor key={activeTab.id} tabId={activeTab.id} />
-          ) : activeTab?.kind === 'object' ? (
-            <ObjectView key={activeTab.id} connectionId={activeTab.connectionId} object={activeTab.object} />
+          ) : activeTab?.kind === 'object' || activeTab?.kind === 'design' ? (
+            <ObjectTab key={activeTab.id} tabId={activeTab.id} />
           ) : (
             <section className="welcome">
               <Logo size={64} />
@@ -357,6 +379,16 @@ function EditorTabLabel({ id }: { id: string }): React.JSX.Element {
       {dirty && <span className="dirty-dot" aria-label="unsaved" />}
       {tx && <span className="tx-dot" title="Uncommitted transaction" aria-label="uncommitted transaction" />}
       {running && <span className="spin-dot" aria-label="running" />}
+    </>
+  )
+}
+
+function ObjectTabLabel({ id, label }: { id: string; label: string }): React.JSX.Element {
+  const dirty = useObjects((s) => tabDirty(s.tabs[id]))
+  return (
+    <>
+      {label}
+      {dirty && <span className="dirty-dot" aria-label="unsaved changes" />}
     </>
   )
 }

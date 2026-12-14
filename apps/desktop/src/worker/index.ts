@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Cell, ExecError, StatementResult } from '@meridian/core'
 import type {
+  ApplyOutcome,
   ExecOutcome,
   FetchOutcome,
   WorkerHealth,
@@ -213,9 +214,69 @@ const handlers: Handlers = {
     })
   },
 
+  apply: ({ sessionId, statements }) => {
+    const st = state(sessionId)
+    return st.queue.run(async (): Promise<ApplyOutcome> => {
+      await closeExecution(st)
+      const start = performance.now()
+      const rowsAffected: (number | null)[] = []
+      let index = 0
+      await st.session.setAutoCommit(false)
+      try {
+        for (; index < statements.length; index++) {
+          const { sql, expectRows } = statements[index] as (typeof statements)[number]
+          const exec = await st.session.execute(sql, [])
+          // The statement's own count comes last: SQL Server reports counts of trigger statements first.
+          let count: number | null = null
+          try {
+            for (let r = await exec.next(); r; r = await exec.next()) {
+              if (r.rowsAffected !== undefined) count = r.rowsAffected
+            }
+          } finally {
+            await exec.close().catch(() => undefined)
+          }
+          if (expectRows !== undefined && count !== expectRows) {
+            throw new Error(
+              count === 0
+                ? 'The row was not found: another session changed or deleted it. Reload the data and try again.'
+                : `The statement changed ${count ?? 'an unknown number of'} rows instead of ${expectRows}.`
+            )
+          }
+          rowsAffected.push(count)
+        }
+        await st.session.commit()
+        const { messages } = await sessionStatus(st)
+        return { ok: true, rowsAffected, elapsedMs: performance.now() - start, messages }
+      } catch (e) {
+        await st.session.rollback().catch(() => undefined)
+        const { messages } = await sessionStatus(st)
+        return { ok: false, index, error: execError(e), elapsedMs: performance.now() - start, messages }
+      } finally {
+        await st.session.setAutoCommit(true).catch(() => undefined)
+      }
+    })
+  },
+
   schemas: ({ sessionId }) => state(sessionId).session.listSchemas(),
   objects: ({ sessionId, schema, kind }) => state(sessionId).session.listObjects(schema, kind),
-  columns: ({ sessionId, schema, table }) => state(sessionId).session.listColumns(schema, table)
+  columns: ({ sessionId, schema, table }) => state(sessionId).session.listColumns(schema, table),
+  // Reads for object tabs are queued: they share the tab's session with its data and change scripts.
+  describe: ({ sessionId, schema, table }) => {
+    const st = state(sessionId)
+    return st.queue.run(() => st.session.describeTable(schema, table))
+  },
+  ddl: ({ sessionId, object }) => {
+    const st = state(sessionId)
+    return st.queue.run(() => st.session.objectDdl(object))
+  },
+  source: ({ sessionId, object }) => {
+    const st = state(sessionId)
+    return st.queue.run(() => st.session.objectSource(object))
+  },
+  errors: ({ sessionId, object, type }) => {
+    const st = state(sessionId)
+    return st.queue.run(() => st.session.compileErrors(object, type))
+  }
 }
 
 process.parentPort.on('message', async (e) => {
