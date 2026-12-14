@@ -347,9 +347,13 @@ class SqliteSession implements DbSession {
   }
 }
 
+const BUSY_TIMEOUT_MS = 5000
+
 export const openSqlite: SessionFactory = async (config) => {
   const file = config.filePath?.trim()
   if (!file) throw new Error('SQLite database file is not set')
   if (file !== ':memory:' && !existsSync(file)) throw new Error(`SQLite database file not found: ${file}`)
-  return new SqliteSession(new DatabaseSync(file))
+  // Another program, or another session on the same file, may hold a lock for a moment:
+  // wait for it like other SQLite tools do instead of failing with "database is locked".
+  return new SqliteSession(new DatabaseSync(file, { timeout: BUSY_TIMEOUT_MS }))
 }
