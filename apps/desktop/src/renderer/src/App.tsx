@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
+  Blocks,
   Eye,
+  GitCompareArrows,
   EyeOff,
   FileCode2,
   FolderOpen,
   Network,
   Plug,
+  Workflow,
   Plus,
   RefreshCw,
   Search,
@@ -20,6 +23,10 @@ import { ConnectionTree } from './components/ConnectionTree'
 import { Dialogs } from './components/Dialogs'
 import { EngineBadge } from './components/icons'
 import { MonitorTab } from './monitor/MonitorTab'
+import { BuilderTab } from './tools/BuilderTab'
+import { CompareTab } from './tools/CompareTab'
+import { ErdTab } from './tools/ErdTab'
+import './tools/cleanup'
 import { ObjectTab } from './objects/ObjectTab'
 import { tabDirty, useObjects } from './objects/objects'
 import { useEditors } from './editor/editors'
@@ -113,6 +120,30 @@ export function App(): React.JSX.Element {
       else if (objectTab.view === 'source') void objects.compile(objectTab.id)
       else if (objectTab.view === 'design') void objects.applyDesign(objectTab.id)
     })
+    /** The schema a File-menu tool opens on: the selected one in the tree, else the connection's default. */
+    const toolTarget = (): { connectionId: string; schema: string } | undefined => {
+      const id = activeConnection()
+      const s = useStore.getState()
+      if (!id || !s.sessions[id]) {
+        s.notify('info', 'Connect to a database first.')
+        return undefined
+      }
+      const parts = s.selectedId?.split(SEP)
+      const picked = parts && parts[0] !== 'c' && parts[0] !== 'g' && parts[1] === id ? parts[2] : undefined
+      const schemas = s.schemas[id]
+      const fallback =
+        schemas?.status === 'ready' ? (schemas.items.find((x) => x.isDefault) ?? schemas.items[0])?.name : undefined
+      const schema = picked ?? fallback
+      return schema ? { connectionId: id, schema } : undefined
+    }
+    const offImport = on('menu:import', () => {
+      const t = toolTarget()
+      if (t) useStore.getState().openDialog({ kind: 'import', ...t })
+    })
+    const offCompare = on('menu:compare', () => {
+      const t = toolTarget()
+      if (t) useStore.getState().openTool('compare', t.connectionId, t.schema)
+    })
     const offSaveAs = on('menu:save-file-as', () => {
       const id = activeEditor()
       if (id) void useEditors.getState().save(id, true)
@@ -152,6 +183,8 @@ export function App(): React.JSX.Element {
       offOpen()
       offSave()
       offSaveAs()
+      offImport()
+      offCompare()
       window.removeEventListener('keydown', onKey)
       offClose()
     }
@@ -319,7 +352,9 @@ export function App(): React.JSX.Element {
                       ? `New table in ${t.schema}`
                       : t.kind === 'monitor'
                         ? 'Server monitor'
-                        : undefined
+                        : t.kind === 'compare' || t.kind === 'erd' || t.kind === 'builder'
+                          ? `${t.kind === 'compare' ? 'Compare' : t.kind === 'erd' ? 'ER diagram of' : 'Query builder on'} ${t.schema}`
+                          : undefined
               }
             >
               {t.kind !== 'welcome' && <TabEnv connectionId={t.connectionId} />}
@@ -330,6 +365,18 @@ export function App(): React.JSX.Element {
               ) : t.kind === 'monitor' ? (
                 <>
                   <Activity size={12} /> Monitor
+                </>
+              ) : t.kind === 'compare' ? (
+                <>
+                  <GitCompareArrows size={12} /> Compare
+                </>
+              ) : t.kind === 'erd' ? (
+                <>
+                  <Workflow size={12} /> {t.schema} diagram
+                </>
+              ) : t.kind === 'builder' ? (
+                <>
+                  <Blocks size={12} /> Query builder
                 </>
               ) : (
                 <ObjectTabLabel id={t.id} label={t.kind === 'object' ? t.object.name : 'New table'} />
@@ -352,6 +399,12 @@ export function App(): React.JSX.Element {
         <div className="tab-body">
           {activeTab?.kind === 'sql' ? (
             <SqlEditor key={activeTab.id} tabId={activeTab.id} />
+          ) : activeTab?.kind === 'compare' ? (
+            <CompareTab key={activeTab.id} tabId={activeTab.id} />
+          ) : activeTab?.kind === 'erd' ? (
+            <ErdTab key={activeTab.id} tabId={activeTab.id} />
+          ) : activeTab?.kind === 'builder' ? (
+            <BuilderTab key={activeTab.id} tabId={activeTab.id} />
           ) : activeTab?.kind === 'monitor' ? (
             <MonitorTab key={activeTab.id} tabId={activeTab.id} />
           ) : activeTab?.kind === 'object' || activeTab?.kind === 'design' ? (

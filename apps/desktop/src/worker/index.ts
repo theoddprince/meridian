@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Cell, ExecError, StatementResult } from '@meridian/core'
 import type {
+  WorkerEvent,
   ApplyOutcome,
   ExplainOutcome,
   ExecOutcome,
@@ -11,6 +12,7 @@ import type {
   WorkerRequest,
   WorkerResponse
 } from '@meridian/ipc-contract'
+import { cancelTask, exportData, finished, importData, previewImport, readTable, snapshot, type Report } from './tasks'
 import {
   errorMessage,
   openSession,
@@ -103,6 +105,29 @@ async function sessionStatus(st: SessionState): Promise<{ messages: string[]; tr
     .catch((e: unknown) => [`(Could not read server output: ${errorMessage(e)})`])
   const transactionOpen = await st.session.transactionOpen().catch(() => false)
   return { messages, transactionOpen }
+}
+
+/** Sends a task's progress to the main process, at most every 150 ms. */
+function reporter(taskId: string): Report {
+  let last = 0
+  return (p) => {
+    const now = Date.now()
+    if (now - last < 150 && p.phase !== 'Done') return
+    last = now
+    const ev: WorkerEvent = { event: 'progress', progress: { taskId, ...p } }
+    process.parentPort.postMessage(ev)
+  }
+}
+
+/** Runs a task in the session's queue, then forgets its cancellation. */
+function task<T>(sessionId: string, taskId: string, fn: (st: SessionState, report: Report) => Promise<T>): Promise<T> {
+  const st = state(sessionId)
+  return st.queue
+    .run(async () => {
+      await closeExecution(st)
+      return fn(st, reporter(taskId))
+    })
+    .finally(() => finished(taskId))
 }
 
 type Handlers = { [M in WorkerMethod]: (params: WorkerMethods[M]['params']) => Promise<WorkerMethods[M]['result']> }
@@ -281,6 +306,16 @@ const handlers: Handlers = {
   locks: ({ sessionId }) => state(sessionId).session.listLocks(),
   top: ({ sessionId, limit }) => state(sessionId).session.topStatements(limit),
   metrics: ({ sessionId }) => state(sessionId).session.serverMetrics(),
+
+  snapshot: ({ sessionId, schema, taskId }) =>
+    task(sessionId, taskId, (st, r) => snapshot(st.session, schema, taskId, r)),
+  readTable: ({ sessionId, taskId, ...p }) => task(sessionId, taskId, (st, r) => readTable(st.session, p, taskId, r)),
+  exportData: (p) => task(p.sessionId, p.taskId, (st, r) => exportData(st.session, p, r)),
+  previewImport: ({ path, format, delimiter }) => previewImport(path, format, delimiter),
+  importData: (p) => task(p.sessionId, p.taskId, (st, r) => importData(st.session, p, r)),
+  async cancelTask({ taskId }) {
+    cancelTask(taskId)
+  },
 
   // Reads for object tabs are queued: they share the tab's session with its data and change scripts.
   describe: ({ sessionId, schema, table }) => {

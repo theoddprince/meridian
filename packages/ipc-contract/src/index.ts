@@ -15,6 +15,7 @@ import type {
   LockInfo,
   ObjectKind,
   ObjectSource,
+  QueryColumn,
   SchemaInfo,
   SchemaObject,
   ServerMetric,
@@ -24,6 +25,7 @@ import type {
   TestResult,
   TopStatement
 } from '@meridian/core'
+import type { SchemaSnapshot } from '@meridian/sql-tools'
 
 export interface AppInfo {
   name: string
@@ -101,6 +103,58 @@ export type ApplyOutcome =
 /** Outcome of EXPLAIN; errors are data so their position reaches the editor. */
 export type ExplainOutcome =
   { ok: true; result: ExplainResult; elapsedMs: number } | { ok: false; error: ExecError; elapsedMs: number }
+
+export type ExportFormat = 'csv' | 'json' | 'sql' | 'xlsx'
+export type ImportFormat = 'csv' | 'json' | 'xlsx'
+
+/** Progress of a long task (snapshot, export, import), pushed while it runs. */
+export interface TaskProgress {
+  taskId: string
+  done: number
+  /** Unknown while counting is not possible. */
+  total?: number
+  phase: string
+}
+
+export interface ExportRequest {
+  sessionId: string
+  taskId: string
+  /** The query whose rows are written. */
+  sql: string
+  /** Rows to expect, for the progress bar (e.g. from SELECT COUNT(*)). */
+  countSql?: string
+  format: ExportFormat
+  path: string
+  /** Names the table in SQL INSERT exports and the sheet in Excel. */
+  table?: { schema: string; name: string }
+  delimiter?: string
+}
+
+export interface ImportPreview {
+  /** All rows as text, header row included; capped for the preview. */
+  rows: string[][]
+  total: number
+}
+
+export interface ImportRequest {
+  sessionId: string
+  taskId: string
+  path: string
+  format: ImportFormat
+  delimiter?: string
+  /** The first row holds column names. */
+  header: boolean
+  schema: string
+  table: string
+  /** Statements that create the table first (an import into a new table). */
+  create?: string[]
+  /** Delete the table's rows first, in the same transaction. */
+  truncate: boolean
+  /** File column (0-based) → table column. */
+  mapping: { source: number; column: string }[]
+  /** Empty fields become NULL. */
+  emptyAsNull: boolean
+}
 
 export interface HistoryEntry {
   id: number
@@ -193,6 +247,31 @@ export interface InvokeChannels {
   /** Writes to `path`, or asks for a path when it is null. Returns the path written, or null if cancelled. */
   'file:save': { args: [path: string | null, content: string, suggestedName?: string]; result: string | null }
 
+  'dialog:saveFile': {
+    args: [options: { title?: string; defaultPath?: string; filters?: { name: string; extensions: string[] }[] }]
+    result: string | null
+  }
+
+  /** Writes a file the user chose with dialog:saveFile; `base64` for binary content. */
+  'file:write': { args: [path: string, content: string, encoding: 'utf8' | 'base64']; result: void }
+  'tools:snapshot': { args: [sessionId: string, schema: string, taskId: string]; result: SchemaSnapshot }
+  'tools:read-table': {
+    args: [
+      sessionId: string,
+      schema: string,
+      table: string,
+      columns: string[],
+      orderBy: string[],
+      limit: number,
+      taskId: string
+    ]
+    result: { columns: QueryColumn[]; rows: Cell[][]; truncated: boolean }
+  }
+  'tools:export': { args: [request: ExportRequest]; result: { rows: number } }
+  'tools:preview-import': { args: [path: string, format: ImportFormat, delimiter?: string]; result: ImportPreview }
+  'tools:import': { args: [request: ImportRequest]; result: { rows: number } }
+  'tools:cancel': { args: [taskId: string]; result: void }
+
   'meta:schemas': { args: [sessionId: string]; result: SchemaInfo[] }
   'meta:objects': { args: [sessionId: string, schema: string, kind: ObjectKind]; result: SchemaObject[] }
   'meta:columns': { args: [sessionId: string, schema: string, table: string]; result: ColumnInfo[] }
@@ -237,6 +316,14 @@ export const INVOKE_CHANNELS = [
   'app:close-reply',
   'file:open',
   'file:save',
+  'dialog:saveFile',
+  'file:write',
+  'tools:snapshot',
+  'tools:read-table',
+  'tools:export',
+  'tools:preview-import',
+  'tools:import',
+  'tools:cancel',
   'meta:schemas',
   'meta:objects',
   'meta:columns',
@@ -257,6 +344,9 @@ export interface EventChannels {
   'app:close-requested': []
   /** The DB worker restarted; every open session is gone. */
   'sessions:reset': [reason: string]
+  'task:progress': [progress: TaskProgress]
+  'menu:compare': []
+  'menu:import': []
 }
 
 export type EventChannel = keyof EventChannels
@@ -268,7 +358,10 @@ export const EVENT_CHANNELS = [
   'menu:save-file',
   'menu:save-file-as',
   'app:close-requested',
-  'sessions:reset'
+  'sessions:reset',
+  'task:progress',
+  'menu:compare',
+  'menu:import'
 ] as const satisfies readonly EventChannel[]
 
 /** API exposed on `window.meridian` by the preload script. */
@@ -310,6 +403,23 @@ export interface WorkerMethods {
   locks: { params: { sessionId: string }; result: LockInfo[] }
   top: { params: { sessionId: string; limit: number }; result: TopStatement[] }
   metrics: { params: { sessionId: string }; result: ServerMetric[] }
+  snapshot: { params: { sessionId: string; schema: string; taskId: string }; result: SchemaSnapshot }
+  readTable: {
+    params: {
+      sessionId: string
+      schema: string
+      table: string
+      columns: string[]
+      orderBy: string[]
+      limit: number
+      taskId: string
+    }
+    result: { columns: QueryColumn[]; rows: Cell[][]; truncated: boolean }
+  }
+  exportData: { params: ExportRequest; result: { rows: number } }
+  previewImport: { params: { path: string; format: ImportFormat; delimiter?: string }; result: ImportPreview }
+  importData: { params: ImportRequest; result: { rows: number } }
+  cancelTask: { params: { taskId: string }; result: void }
 }
 
 export type WorkerMethod = keyof WorkerMethods
@@ -325,4 +435,10 @@ export interface WorkerResponse {
   id: number
   result?: unknown
   error?: { message: string; code?: string }
+}
+
+/** Pushed by the worker without a request: progress of a running task. */
+export interface WorkerEvent {
+  event: 'progress'
+  progress: TaskProgress
 }

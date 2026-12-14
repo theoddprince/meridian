@@ -61,6 +61,10 @@ export type Tab =
   | { id: string; kind: 'design'; connectionId: string; schema: string }
   /** Server monitor: dashboard, sessions, locks and top statements of a connection. */
   | { id: string; kind: 'monitor'; connectionId: string }
+  /** Schema and data compare; opened from a connection and schema, both sides can be changed. */
+  | { id: string; kind: 'compare'; connectionId: string; schema: string }
+  | { id: string; kind: 'erd'; connectionId: string; schema: string }
+  | { id: string; kind: 'builder'; connectionId: string; schema: string }
 
 export type Dialog =
   | { kind: 'connection'; editing?: ConnectionSummary }
@@ -81,6 +85,12 @@ export type Dialog =
     }
   | { kind: 'value'; title: string; value: string }
   | { kind: 'snippet'; id?: number; name: string; body: string; description?: string; onSaved?: () => void }
+  | {
+      kind: 'export'
+      connectionId: string
+      source: { kind: 'table'; schema: string; name: string } | { kind: 'query'; sql: string; title: string }
+    }
+  | { kind: 'import'; connectionId: string; schema: string; table?: string }
   | {
       kind: 'review'
       title: string
@@ -141,6 +151,8 @@ interface State {
   newTable(connectionId: string, schema: string): void
   /** Opens (or shows) the server monitor of a connected connection. */
   openMonitor(connectionId: string): void
+  /** Opens a schema tool: compare, ER diagram or query builder. */
+  openTool(kind: 'compare' | 'erd' | 'builder', connectionId: string, schema: string): void
   setActiveTab(id: string): void
   openDialog(d: Dialog): void
   closeDialog(): void
@@ -396,6 +408,16 @@ export const useStore = create<State>()((set, get) => {
         return
       }
       get().addTab({ id: key('monitor', connectionId), kind: 'monitor', connectionId })
+    },
+
+    openTool(kind, connectionId, schema) {
+      if (!get().sessions[connectionId]) {
+        get().notify('info', 'Connect first.')
+        return
+      }
+      // One diagram or builder per schema; compare tabs are independent.
+      const id = kind === 'compare' ? key('compare', String(++designSeq)) : key(kind, connectionId, schema)
+      get().addTab({ id, kind, connectionId, schema })
     },
 
     setActiveTab: (activeTab) => set({ activeTab }),

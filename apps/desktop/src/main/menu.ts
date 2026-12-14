@@ -15,6 +15,9 @@ export function buildMenu(): void {
         { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => send('menu:save-file') },
         { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: () => send('menu:save-file-as') },
         { type: 'separator' },
+        { label: 'Import Data…', click: () => send('menu:import') },
+        { label: 'Compare Schemas…', click: () => send('menu:compare') },
+        { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' }
       ]
     },

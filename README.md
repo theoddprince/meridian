@@ -4,7 +4,7 @@ A professional, cross-platform database development and administration IDE for *
 
 **Supported engines:** Oracle · PostgreSQL · SQL Server · MySQL / MariaDB · SQLite
 
-> Status: **M4 done (Performance & DBA Tools)**. Next: M5 (Productivity Power Features). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
+> Status: **M5 done (Productivity Power Features)**. Next: M6 (Commercial Readiness). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
 
 ## Architecture
 
@@ -71,6 +71,25 @@ exactly.
   - **Locks**: locks held and awaited by other sessions.
   - **Top SQL**: statements by total time (PostgreSQL needs the `pg_stat_statements` extension; Oracle
     needs access to the V$ views).
+
+## Productivity tools
+
+Right-click a schema for **Query Builder**, **ER Diagram**, **Compare Schema…** and **Import Data…**; right-click a
+table or view for **Export Data…**; query results have an **Export…** button; the File menu has Import Data and
+Compare Schemas.
+
+- **Export** writes CSV, Excel (.xlsx), JSON or SQL INSERT statements, streaming page by page with progress and
+  Cancel. A result grid's export runs the statement again on its own session, so every row is written.
+- **Import** reads CSV (separator detected), Excel (first sheet) or JSON into a new table (types inferred from
+  the data, editable) or an existing one (columns matched by name, editable). It runs in one transaction: a
+  failing row reports its line and nothing is imported.
+- **Schema compare** shows what the target lacks, has extra or has differently (tables down to columns,
+  constraints and indexes; views, routines, packages, triggers and sequences by definition), with a line diff.
+  **Generate sync script** opens the script in a SQL editor on the target to review and run; dropping objects
+  is opt-in. **Compare data** matches a table's rows on the primary key and generates INSERT / UPDATE / DELETE.
+- **ER diagram** lays out a schema's tables with their foreign keys; drag, pan, zoom, and export SVG or PNG.
+- **Query builder** joins tables through their foreign keys, with columns, aggregates, filters, sorting and a
+  limit, and shows the SQL for the connection's dialect as you build.
 
 ## Development
 

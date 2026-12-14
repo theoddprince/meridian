@@ -52,6 +52,7 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
    */
   const promptedSecrets = new Map<string, ConnectionSecrets>()
 
+  worker.onProgress = (p) => send('task:progress', p)
   worker.onRestart = (reason) => {
     sessions.clear()
     editorSessions.clear()
@@ -195,6 +196,28 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
     await writeFile(target, content, 'utf8')
     return target
   })
+
+  handle('dialog:saveFile', async (opts) => {
+    const win = BrowserWindow.getFocusedWindow()
+    const options = { title: opts.title, defaultPath: opts.defaultPath, filters: opts.filters }
+    const r = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    return r.canceled || !r.filePath ? null : r.filePath
+  })
+  handle('file:write', async (path, content, encoding) => {
+    await writeFile(
+      path,
+      encoding === 'base64' ? Buffer.from(content, 'base64') : content,
+      encoding === 'base64' ? undefined : 'utf8'
+    )
+  })
+  handle('tools:snapshot', (sessionId, schema, taskId) => worker.call('snapshot', { sessionId, schema, taskId }))
+  handle('tools:read-table', (sessionId, schema, table, columns, orderBy, limit, taskId) =>
+    worker.call('readTable', { sessionId, schema, table, columns, orderBy, limit, taskId })
+  )
+  handle('tools:export', (request) => worker.call('exportData', request))
+  handle('tools:preview-import', (path, format, delimiter) => worker.call('previewImport', { path, format, delimiter }))
+  handle('tools:import', (request) => worker.call('importData', request))
+  handle('tools:cancel', (taskId) => worker.call('cancelTask', { taskId }))
 
   handle('meta:schemas', (sessionId) => worker.call('schemas', { sessionId }))
   handle('meta:objects', (sessionId, schema, kind) => worker.call('objects', { sessionId, schema, kind }))

@@ -74,7 +74,7 @@ The local toolchain is already present: Node 24, npm 11 and git.
 - Session browser with a kill-session action, locks, and a top-SQL view.
 - Server dashboard (a live charts panel).
 
-**M5: Productivity Power Features (week 18–21)**
+**M5: Productivity Power Features (week 18–21)** ✅ Done, except the PL/SQL debugger (a stretch goal; it needs Oracle's DBMS_DEBUG_JDWP and a debugger client, and stays open). Compare, sync scripts, query building and the file formats are unit-tested; export, import, schema and data compare with sync, the diagram and the builder are tested end to end on SQLite.
 - Schema compare and data compare, with sync script generation.
 - Import/export: CSV, Excel, JSON and SQL inserts, with a wizard and progress.
 - ER diagram from existing schema.
