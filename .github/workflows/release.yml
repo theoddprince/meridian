@@ -1,7 +1,8 @@
 name: Release
 
 # Push a tag like v1.2.0 (matching apps/desktop/package.json) to build, sign and upload installers to a
-# draft GitHub release. Review the draft and publish it: only published releases reach the auto-updater.
+# GitHub release, which the publish job then publishes (set RELEASE_KEEP_DRAFT to review it by hand first).
+# Only published releases reach the auto-updater.
 # Signing, notarization, licensing and crash reporting switch on when their secrets/variables are set;
 # see docs/RELEASING.md. Without them the release is built unsigned.
 
@@ -13,7 +14,21 @@ permissions:
   contents: write
 
 jobs:
+  # One draft up front, so the parallel platform builds upload into the same release instead of
+  # racing to create one each.
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "${GITHUB_REF_NAME#v}" --notes "Release in progress."
+
   release:
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
@@ -82,3 +97,22 @@ jobs:
             apps/desktop/release/*/*.zip
             apps/desktop/release/*/*.yml
             apps/desktop/*.png
+
+  # Publishes the draft once every platform built and uploaded, with the notes from docs/releases/<tag>.md.
+  # Set the repository variable RELEASE_KEEP_DRAFT to 'true' to review drafts by hand instead.
+  publish:
+    needs: release
+    if: vars.RELEASE_KEEP_DRAFT != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          args=(--draft=false --title "Meridian SQL ${GITHUB_REF_NAME#v}")
+          [ -f "$notes" ] && args+=(--notes-file "$notes")
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${args[@]}"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url,isDraft,assets \
+            --jq '{url, isDraft, assets: [.assets[].name]}'

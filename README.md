@@ -4,7 +4,7 @@ A professional, cross-platform database development and administration IDE for *
 
 **Supported engines:** Oracle · PostgreSQL · SQL Server · MySQL / MariaDB · SQLite
 
-> Status: **M5 done (Productivity Power Features)**. Next: M6 (Commercial Readiness). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
+> Status: **M6 done (Commercial Readiness)**. Next: M7 (Beta). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
 
 ## Architecture
 

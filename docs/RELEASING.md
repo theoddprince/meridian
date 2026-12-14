@@ -2,8 +2,10 @@
 
 A release is a git tag. Pushing `v1.2.0` (it must match `apps/desktop/package.json`) runs
 `.github/workflows/release.yml` on Windows and macOS. That workflow tests and builds, signs where
-credentials are configured, and uploads the installers to a **draft** GitHub release. Review the
-draft, then publish it. Only published releases reach the auto-updater.
+credentials are configured, and uploads the installers to a draft GitHub release. Once both platforms
+have uploaded, it publishes the release with the notes in `docs/releases/<tag>.md` (write them before
+tagging). Only published releases reach the auto-updater, so a failed build never ships half a release.
+To review each draft by hand instead, set the repository variable `RELEASE_KEEP_DRAFT` to `true`.
 
 ```bash
 npm version 1.2.0 -w @meridian/desktop   # bump the app version
