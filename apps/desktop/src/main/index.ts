@@ -1,5 +1,7 @@
 import { app, BrowserWindow, nativeTheme, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
+import { AppStore } from './app-store'
+import { guardClose } from './close-guard'
 import { ConnectionStore } from './connection-store'
 import { DbWorker } from './db-worker'
 import { registerIpc } from './ipc'
@@ -36,6 +38,7 @@ function createWindow(): void {
   if (smokeOut) runSmokeTest(mainWindow, smokeOut)
 
   mainWindow.once('ready-to-show', () => mainWindow?.show())
+  guardClose(mainWindow)
 
   // Open external links in the user's browser, never inside the app.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -56,8 +59,10 @@ void app.whenReady().then(() => {
     encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
     decrypt: (s) => safeStorage.decryptString(Buffer.from(s, 'base64'))
   })
+  const appStore = new AppStore(join(app.getPath('userData'), 'meridian.db'))
+  app.on('will-quit', () => appStore.close())
   worker.start()
-  registerIpc(store, worker)
+  registerIpc(store, worker, appStore)
   buildMenu()
   createWindow()
   app.on('activate', () => {
@@ -69,4 +74,5 @@ app.on('window-all-closed', () => {
   if (!isMac) app.quit()
 })
 
-app.on('before-quit', () => worker.stop())
+// Not before-quit: a window may still cancel the quit (uncommitted work), and the sessions must survive that.
+app.on('will-quit', () => worker.stop())

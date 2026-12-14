@@ -9,7 +9,11 @@ export function buildMenu(): void {
       label: 'File',
       submenu: [
         { label: 'New Connection…', accelerator: 'CmdOrCtrl+Shift+N', click: () => send('menu:new-connection') },
-        { label: 'New SQL Editor', accelerator: 'CmdOrCtrl+N', enabled: false },
+        { label: 'New SQL Editor', accelerator: 'CmdOrCtrl+N', click: () => send('menu:new-editor') },
+        { type: 'separator' },
+        { label: 'Open SQL File…', accelerator: 'CmdOrCtrl+O', click: () => send('menu:open-file') },
+        { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => send('menu:save-file') },
+        { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: () => send('menu:save-file-as') },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' }
       ]

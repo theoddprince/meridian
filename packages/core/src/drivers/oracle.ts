@@ -1,6 +1,114 @@
 import oracledb from 'oracledb'
-import type { ColumnInfo, ConnectionConfig, ObjectKind, QueryResult, SchemaInfo, SchemaObject } from '../index'
-import { bool, optStr, str, unsupportedKind, type DbSession, type Row, type SessionFactory } from './types'
+import type {
+  BindValue,
+  ColumnInfo,
+  ConnectionConfig,
+  ObjectKind,
+  QueryColumn,
+  QueryResult,
+  SchemaInfo,
+  SchemaObject
+} from '../index'
+import {
+  bool,
+  DbError,
+  errorMessage,
+  kindOfType,
+  optStr,
+  str,
+  toCells,
+  unsupportedKind,
+  type DbSession,
+  type Execution,
+  type RawResult,
+  type Row,
+  type SessionFactory
+} from './types'
+
+/**
+ * Values fetched as the text Oracle itself would show: dates and timestamps (session NLS format,
+ * no time-zone shifting) and NUMBER (full precision). LOBs are fetched inline.
+ */
+const AS_STRING = new Set<unknown>([
+  oracledb.DB_TYPE_NUMBER,
+  oracledb.DB_TYPE_DATE,
+  oracledb.DB_TYPE_TIMESTAMP,
+  oracledb.DB_TYPE_TIMESTAMP_TZ,
+  oracledb.DB_TYPE_TIMESTAMP_LTZ,
+  oracledb.DB_TYPE_INTERVAL_DS,
+  oracledb.DB_TYPE_INTERVAL_YM,
+  oracledb.DB_TYPE_CLOB,
+  oracledb.DB_TYPE_NCLOB,
+  oracledb.DB_TYPE_ROWID,
+  oracledb.DB_TYPE_UROWID
+])
+
+const fetchTypeHandler = (meta: oracledb.Metadata<unknown>): oracledb.FetchTypeResponse | undefined => {
+  if (AS_STRING.has(meta.dbType)) return { type: oracledb.STRING }
+  if (meta.dbType === oracledb.DB_TYPE_BLOB) return { type: oracledb.BUFFER }
+  return undefined
+}
+
+/** Reads everything DBMS_OUTPUT has buffered, in one round trip. */
+const GET_OUTPUT = `
+DECLARE
+  l VARCHAR2(32767);
+  s INTEGER;
+  buf CLOB;
+BEGIN
+  DBMS_LOB.CREATETEMPORARY(buf, TRUE);
+  LOOP
+    DBMS_OUTPUT.GET_LINE(l, s);
+    EXIT WHEN s <> 0;
+    DBMS_LOB.WRITEAPPEND(buf, NVL(LENGTH(l), 0) + 1, l || CHR(10));
+  END LOOP;
+  :out := buf;
+END;`
+
+/** Oracle errors carry a character offset; PL/SQL compile errors report "line N, column M". */
+function oracleError(e: unknown, sql: string): unknown {
+  const msg = errorMessage(e)
+  const code = (e as { code?: string }).code
+  const lc = /line (\d+), column (\d+)/.exec(msg)
+  if (lc) {
+    const line = Number(lc[1])
+    const lines = sql.split('\n')
+    const offset = lines.slice(0, line - 1).reduce((a, l) => a + l.length + 1, 0) + Number(lc[2]) - 1
+    return new DbError({ message: msg, line, offset, code })
+  }
+  const offset = (e as { offset?: number }).offset
+  if (typeof offset === 'number' && offset > 0) return new DbError({ message: msg, offset, code })
+  return e
+}
+
+/** Binds by name, or by position when every placeholder is numeric (:1, :2). */
+function oracleBinds(binds: BindValue[]): oracledb.BindParameters {
+  if (binds.length && binds.every((b) => /^:\d+$/.test(b.name))) return binds.map((b) => b.value)
+  return Object.fromEntries(binds.map((b) => [b.name.slice(1), b.value]))
+}
+
+function columnsOf(meta: oracledb.Metadata<unknown[]>[] | undefined): QueryColumn[] {
+  return (meta ?? []).map((m) => {
+    const type = m.dbTypeName ?? undefined
+    return { name: m.name, type, kind: kindOfType(type) }
+  })
+}
+
+function resultSetResult(rs: oracledb.ResultSet<unknown[]>): RawResult {
+  let done = false
+  return {
+    columns: columnsOf(rs.metaData),
+    fetch: async (n) => {
+      if (done) return []
+      const rows = await rs.getRows(n)
+      if (rows.length < n) {
+        done = true
+        await rs.close().catch(() => undefined)
+      }
+      return toCells(rows)
+    }
+  }
+}
 
 // Thin mode (pure JavaScript) is the default: no Oracle Instant Client needed.
 
@@ -41,7 +149,84 @@ export function oracleConnectString(config: ConnectionConfig): string {
 
 class OracleSession implements DbSession {
   readonly engine = 'oracle' as const
-  constructor(private readonly conn: oracledb.Connection) {}
+  private autoCommit = true
+  private open: oracledb.ResultSet<unknown[]>[] = []
+
+  constructor(
+    private readonly conn: oracledb.Connection,
+    private readonly serverOutput: boolean
+  ) {}
+
+  async execute(sql: string, binds: BindValue[]): Promise<Execution> {
+    await this.closeOpen()
+    let r: oracledb.Result<unknown[]>
+    try {
+      r = await this.conn.execute<unknown[]>(sql, oracleBinds(binds), {
+        resultSet: true,
+        outFormat: oracledb.OUT_FORMAT_ARRAY,
+        autoCommit: this.autoCommit,
+        fetchTypeHandler
+      })
+    } catch (e) {
+      throw oracleError(e, sql)
+    }
+    const results: RawResult[] = []
+    if (r.resultSet) {
+      this.open.push(r.resultSet)
+      results.push(resultSetResult(r.resultSet))
+    }
+    // Result sets a PL/SQL block returned with DBMS_SQL.RETURN_RESULT.
+    const implicit = r.implicitResults as oracledb.ResultSet<unknown[]>[] | undefined
+    for (const rs of implicit ?? []) {
+      this.open.push(rs)
+      results.push(resultSetResult(rs))
+    }
+    if (!results.length) results.push({ rowsAffected: r.rowsAffected })
+    return {
+      next: async () => results.shift() ?? null,
+      close: () => this.closeOpen()
+    }
+  }
+
+  private async closeOpen(): Promise<void> {
+    const open = this.open
+    this.open = []
+    for (const rs of open) await rs.close().catch(() => undefined)
+  }
+
+  async cancel(): Promise<void> {
+    await this.conn.break()
+  }
+
+  async setAutoCommit(on: boolean): Promise<void> {
+    this.autoCommit = on
+  }
+
+  async commit(): Promise<void> {
+    await this.closeOpen()
+    await this.conn.commit()
+  }
+
+  async rollback(): Promise<void> {
+    await this.closeOpen()
+    await this.conn.rollback()
+  }
+
+  async transactionOpen(): Promise<boolean> {
+    return Boolean(this.conn.transactionInProgress)
+  }
+
+  async takeMessages(): Promise<string[]> {
+    if (!this.serverOutput) return []
+    const r = await this.conn.execute<{ out: oracledb.Lob | null }>(GET_OUTPUT, {
+      out: { dir: oracledb.BIND_OUT, type: oracledb.CLOB }
+    })
+    const lob = r.outBinds?.out
+    if (!lob) return []
+    const text = String(await lob.getData())
+    lob.destroy()
+    return text ? text.replace(/\n$/, '').split('\n') : []
+  }
 
   private async all(sql: string, params: unknown[] = []): Promise<Row[]> {
     const r = await this.conn.execute<Row>(sql, params as oracledb.BindParameters, {
@@ -182,11 +367,12 @@ class OracleSession implements DbSession {
   }
 
   async close(): Promise<void> {
+    await this.closeOpen()
     await this.conn.close()
   }
 }
 
-export const openOracle: SessionFactory = async (config, secrets) => {
+export const openOracle: SessionFactory = async (config, secrets, options) => {
   const privilege = config.oracle?.privilege
   const conn = await oracledb.getConnection({
     user: config.user || undefined,
@@ -196,5 +382,14 @@ export const openOracle: SessionFactory = async (config, secrets) => {
     privilege: privilege && privilege !== 'none' ? PRIVILEGES[privilege] : undefined,
     connectTimeout: 15
   })
-  return new OracleSession(conn)
+  const serverOutput = Boolean(options?.serverOutput)
+  if (serverOutput) {
+    try {
+      await conn.execute('BEGIN DBMS_OUTPUT.ENABLE(NULL); END;')
+    } catch (e) {
+      await conn.close().catch(() => undefined)
+      throw e
+    }
+  }
+  return new OracleSession(conn, serverOutput)
 }

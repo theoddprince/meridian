@@ -4,7 +4,7 @@ A professional, cross-platform database development and administration IDE for *
 
 **Supported engines:** Oracle · PostgreSQL · SQL Server · MySQL / MariaDB · SQLite
 
-> Status: **M1 done (Connections & Object Explorer)**. Next: M2 (SQL Editor & Results). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
+> Status: **M2 done (SQL Editor & Results)**. Next: M3 (Object Editors & Data Editing). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
 
 ## Architecture
 
@@ -17,6 +17,23 @@ A professional, cross-platform database development and administration IDE for *
 | IPC contract     | `packages/ipc-contract`                     | Each channel and its types are declared once and shared by every process                                                                                                                               |
 | Core             | `packages/core`                             | Engine-neutral types (renderer-safe); `@meridian/core/drivers` holds the Node-only adapters for Oracle (thin mode), PostgreSQL, SQL Server, MySQL/MariaDB and SQLite (`node:sqlite`), plus SSH tunnels |
 | Connection store | `apps/desktop/src/main/connection-store.ts` | Saved connections; secrets are encrypted with `safeStorage` and never sent to the renderer                                                                                                             |
+| SQL tools        | `packages/sql-tools`                        | Pure TypeScript: engine-aware statement splitting (PL/SQL `/`, `GO`, `DELIMITER`, `$$`), bind-variable detection, completion context, CSV/JSON/INSERT export                                           |
+| App data         | `apps/desktop/src/main/app-store.ts`        | Query history and snippets in a local SQLite file (`meridian.db` in the user-data folder)                                                                                                              |
+| SQL editor       | `apps/desktop/src/renderer/src/editor`      | Monaco editor, per-tab database session, streamed result grid, history and snippets panels                                                                                                             |
+
+## SQL editor shortcuts
+
+| Action                                  | Windows / Linux          | macOS           |
+| --------------------------------------- | ------------------------ | --------------- |
+| Run statement at cursor (or selection)  | Ctrl+Enter               | ⌘Enter          |
+| Run script                              | F5 or Ctrl+Shift+Enter   | F5 or ⌘⇧Enter   |
+| Format SQL                              | Shift+Alt+F              | ⇧⌥F             |
+| New editor / open / save / save as      | Ctrl+N / O / S / Shift+S | ⌘N / O / S / ⇧S |
+| Copy cells / with headers (result grid) | Ctrl+C / Ctrl+Shift+C    | ⌘C / ⌘⇧C        |
+
+Each editor tab has its own database session, so transactions, cancel and server output are per tab.
+Statements are delimited by `;`, by `/` on its own line (Oracle PL/SQL), by `GO` (SQL Server) or by a
+`DELIMITER` change (MySQL). Run Statement also treats a blank line as a boundary, as Toad does.
 
 ## Development
 

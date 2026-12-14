@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FileCode2,
   FolderOpen,
   LoaderCircle,
   Pencil,
@@ -14,6 +15,8 @@ import {
   Unplug
 } from 'lucide-react'
 import { ENVIRONMENTS } from '@meridian/core'
+import { quoteIdent } from '@meridian/sql-tools'
+import { useEditors } from '../editor/editors'
 import { key, useStore } from '../store'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { ColumnIcon, EngineBadge, FolderIcon, KeyIcon as KEY_ICON, KIND_ICONS, SchemaIcon } from './icons'
@@ -162,6 +165,7 @@ export function ConnectionTree(): React.JSX.Element {
           ? { label: 'Disconnect', icon: Unplug, onSelect: () => void s.disconnect(c.id) }
           : { label: 'Connect', icon: Plug, onSelect: () => void s.connect(c.id), disabled: row.connecting },
         { label: 'Refresh', icon: RefreshCw, onSelect: () => s.refreshConnection(c.id), disabled: !row.connected },
+        { label: 'New SQL Editor', icon: FileCode2, onSelect: () => s.openEditor(c.id), disabled: row.connecting },
         {
           label: 'Edit Connection…',
           icon: Pencil,
@@ -182,8 +186,24 @@ export function ConnectionTree(): React.JSX.Element {
       ]
     }
     if (row.type === 'object') {
+      const o = row.object
+      const queryable = o.kind === 'table' || o.kind === 'view' || o.kind === 'materialized_view'
+      const engine = s.connections.find((c) => c.id === row.connectionId)?.engine
       return [
         { label: 'Open', icon: FolderOpen, onSelect: () => s.openObject(row.connectionId, row.object) },
+        ...(queryable && engine
+          ? [
+              {
+                label: 'Query in SQL Editor',
+                icon: FileCode2,
+                onSelect: () => {
+                  const name = `${quoteIdent(o.schema, engine)}.${quoteIdent(o.name, engine)}`
+                  const id = useEditors.getState().newEditor(row.connectionId, { text: `SELECT *\nFROM ${name}` })
+                  void useEditors.getState().run(id, 'script')
+                }
+              }
+            ]
+          : []),
         {
           label: 'Copy Name',
           icon: Copy,

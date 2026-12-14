@@ -26,7 +26,14 @@ driverSuite('SQLite', () => ({
   columns: { pk: 'id', notNull: 'name', withDefault: 'email', notNullType: /varchar\(100\)/i },
   objects: { table: 'customers', view: 'v_customers', index: 'ix_customers_name', trigger: 'trg_customers' },
   indexName: 'ix_customers_name',
-  selectOne: 'SELECT 1 AS one'
+  selectOne: 'SELECT 1 AS one',
+  exec: {
+    series: (n) =>
+      `WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < ${n}) SELECT CAST(n AS INTEGER) AS n FROM s`,
+    bind: { sql: 'SELECT :v AS v', name: ':v' },
+    table: 'customers',
+    badSql: 'SELECT * FROM missing_table'
+  }
 }))
 
 describe('SQLite connection errors', () => {

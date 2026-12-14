@@ -1,6 +1,46 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { ConnectionConfig, ConnectionSecrets, ObjectKind } from '../../index'
-import { openSession, testConnection, type DbSession } from '../index'
+import type { Cell, ConnectionConfig, ConnectionSecrets, ObjectKind, QueryColumn } from '../../index'
+import { openSession, testConnection, type DbSession, type Execution } from '../index'
+
+/** Statements for the execution checks, in each engine's own dialect. */
+export interface ExecFixture {
+  /** Returns rows 1..n in one integer column named n. */
+  series: (n: number) => string
+  /** Selects one bound text value. */
+  bind: { sql: string; name: string }
+  /** The fixture table, qualified as the session needs it. */
+  table: string
+  /** Keeps the server busy for about 30 seconds; omitted where a statement cannot be cancelled. */
+  sleep?: string
+  /** Produces the server message "hello" (DBMS_OUTPUT, RAISE NOTICE, PRINT). */
+  message?: string
+  /** Returns two result sets: one row with 1, then one row with 2. */
+  twoResults?: string
+  /** Invalid SQL; `errorOffset` is where the engine reports the error, when it does. */
+  badSql: string
+  errorOffset?: number
+}
+
+/** Runs a statement and reads every result, the way the worker does. */
+export async function runAll(
+  session: DbSession,
+  sql: string
+): Promise<{ columns?: QueryColumn[]; rows: Cell[][]; rowsAffected?: number }[]> {
+  const exec: Execution = await session.execute(sql, [])
+  const out: { columns?: QueryColumn[]; rows: Cell[][]; rowsAffected?: number }[] = []
+  try {
+    for (let r = await exec.next(); r; r = await exec.next()) {
+      const rows: Cell[][] = []
+      if (r.fetch) {
+        for (let page = await r.fetch(100); page.length; page = await r.fetch(100)) rows.push(...page)
+      }
+      out.push({ columns: r.columns, rows, rowsAffected: r.rowsAffected })
+    }
+  } finally {
+    await exec.close()
+  }
+  return out
+}
 
 /** Objects every engine fixture creates, so all drivers are checked the same way. */
 export interface DriverFixture {
@@ -15,6 +55,7 @@ export interface DriverFixture {
   objects: Partial<Record<ObjectKind, string>>
   indexName: string
   selectOne: string
+  exec: ExecFixture
 }
 
 export function driverSuite(name: string, getFixture: () => DriverFixture | Promise<DriverFixture>): void {
@@ -88,6 +129,107 @@ export function driverSuite(name: string, getFixture: () => DriverFixture | Prom
       const r = await session.query(fx.selectOne)
       expect(r.columns).toHaveLength(1)
       expect(Number(r.rows[0]?.[0])).toBe(1)
+    })
+
+    describe('execution', () => {
+      let ed: DbSession
+
+      beforeAll(async () => {
+        ed = await openSession(fx.config, fx.secrets, { serverOutput: true })
+      }, 60_000)
+
+      afterAll(async () => {
+        await ed?.close()
+      })
+
+      it('pages through a large result', async () => {
+        const exec = await ed.execute(fx.exec.series(1234), [])
+        const r = await exec.next()
+        expect(r?.columns?.[0]?.name.toLowerCase()).toBe('n')
+        const pages = [await r!.fetch!(500), await r!.fetch!(500), await r!.fetch!(500)]
+        // Read after the first page, as the worker does: some engines infer kinds from values.
+        expect(r?.columns?.[0]?.kind).toBe('number')
+        expect(pages.map((p) => p.length)).toEqual([500, 500, 234])
+        expect(Number(pages[0]?.[0]?.[0])).toBe(1)
+        expect(Number(pages[2]?.[233]?.[0])).toBe(1234)
+        expect(await exec.next()).toBeNull()
+        await exec.close()
+      })
+
+      it('abandons a half-read result and runs the next statement', async () => {
+        const exec = await ed.execute(fx.exec.series(5000), [])
+        const r = await exec.next()
+        expect(await r!.fetch!(10)).toHaveLength(10)
+        await exec.close()
+        const again = await runAll(ed, fx.exec.series(3))
+        expect(again[0]?.rows.map((x) => Number(x[0]))).toEqual([1, 2, 3])
+      })
+
+      it('binds variables', async () => {
+        const exec = await ed.execute(fx.exec.bind.sql, [{ name: fx.exec.bind.name, value: 'héllo' }])
+        const r = await exec.next()
+        expect(await r!.fetch!(10)).toEqual([['héllo']])
+        await exec.close()
+      })
+
+      it('reports rows affected and keeps work uncommitted until commit or rollback', async () => {
+        const insert = `INSERT INTO ${fx.exec.table} (${fx.columns.pk}, ${fx.columns.notNull}) VALUES (999, 'tx')`
+        const count = `SELECT COUNT(*) FROM ${fx.exec.table} WHERE ${fx.columns.pk} = 999`
+        await ed.setAutoCommit(false)
+        try {
+          expect((await runAll(ed, insert))[0]?.rowsAffected).toBe(1)
+          expect(await ed.transactionOpen()).toBe(true)
+          await ed.rollback()
+          expect(await ed.transactionOpen()).toBe(false)
+          expect(Number((await runAll(ed, count))[0]?.rows[0]?.[0])).toBe(0)
+
+          await runAll(ed, insert)
+          await ed.commit()
+          expect(await ed.transactionOpen()).toBe(false)
+        } finally {
+          await ed.rollback().catch(() => undefined)
+          await ed.setAutoCommit(true)
+        }
+        // The other session sees the committed row.
+        expect(Number((await session.query(count)).rows[0]?.[0])).toBe(1)
+        await runAll(ed, `DELETE FROM ${fx.exec.table} WHERE ${fx.columns.pk} = 999`)
+        expect(await ed.transactionOpen()).toBe(false)
+      })
+
+      it('reports errors, with their position where the engine gives one', async () => {
+        const err = await runAll(ed, fx.exec.badSql).then(
+          () => null,
+          (e: unknown) => e as { message: string; offset?: number }
+        )
+        expect(err?.message).toMatch(/\w/)
+        if (fx.exec.errorOffset !== undefined) expect(err?.offset).toBe(fx.exec.errorOffset)
+        // The session is still usable.
+        expect((await runAll(ed, fx.exec.series(1)))[0]?.rows).toHaveLength(1)
+      })
+
+      it('collects server messages', async () => {
+        if (!fx.exec.message) return
+        await runAll(ed, fx.exec.message)
+        expect(await ed.takeMessages()).toContainEqual(expect.stringContaining('hello'))
+        expect(await ed.takeMessages()).toEqual([])
+      })
+
+      it('returns several result sets from one statement', async () => {
+        if (!fx.exec.twoResults) return
+        const results = (await runAll(ed, fx.exec.twoResults)).filter((r) => r.columns)
+        expect(results.map((r) => r.rows.map((x) => Number(x[0])))).toEqual([[1], [2]])
+      })
+
+      it('cancels a running statement', async () => {
+        if (!fx.exec.sleep) return
+        const started = performance.now()
+        const run = runAll(ed, fx.exec.sleep).catch((e: unknown) => e)
+        await new Promise((r) => setTimeout(r, 1500))
+        await ed.cancel()
+        await run
+        expect(performance.now() - started).toBeLessThan(15_000)
+        expect((await runAll(ed, fx.exec.series(2)))[0]?.rows).toHaveLength(2)
+      }, 40_000)
     })
   })
 }

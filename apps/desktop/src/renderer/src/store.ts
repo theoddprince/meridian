@@ -7,7 +7,27 @@ import type {
   SchemaInfo,
   SchemaObject
 } from '@meridian/core'
+import type { BindVariable } from '@meridian/sql-tools'
 import { call, message } from './api'
+import type { BindInput } from './editor/editors'
+
+/**
+ * What the store needs from the SQL editors. The editor module registers itself here, so this store
+ * (and everything that imports it, such as the tree model and its tests) never loads Monaco.
+ */
+export interface EditorHooks {
+  newEditor(connectionId: string): void
+  requestClose(tabIds: string[]): Promise<boolean>
+  sessionsLost(reason: string): void
+}
+let editorHooks: EditorHooks = {
+  newEditor: () => undefined,
+  requestClose: async () => true,
+  sessionsLost: () => undefined
+}
+export function registerEditorHooks(hooks: EditorHooks): void {
+  editorHooks = hooks
+}
 
 export type Load<T> = { status: 'loading' } | { status: 'ready'; items: T } | { status: 'error'; error: string }
 
@@ -17,12 +37,29 @@ export interface Session {
 }
 
 export type Tab =
-  { id: 'welcome'; kind: 'welcome' } | { id: string; kind: 'object'; connectionId: string; object: SchemaObject }
+  | { id: 'welcome'; kind: 'welcome' }
+  | { id: string; kind: 'object'; connectionId: string; object: SchemaObject }
+  | { id: string; kind: 'sql'; connectionId: string }
 
 export type Dialog =
   | { kind: 'connection'; editing?: ConnectionSummary }
   | { kind: 'password'; connection: ConnectionSummary; needPassword: boolean; needSshPassword: boolean }
   | { kind: 'confirm'; title: string; message: string; confirmLabel: string; onConfirm: () => void }
+  | {
+      kind: 'choice'
+      title: string
+      message: string
+      choices: { label: string; value: string; style?: 'primary' | 'danger' }[]
+      resolve: (value: string | null) => void
+    }
+  | {
+      kind: 'binds'
+      binds: BindVariable[]
+      initial: Record<string, BindInput>
+      resolve: (values: Record<string, BindInput> | null) => void
+    }
+  | { kind: 'value'; title: string; value: string }
+  | { kind: 'snippet'; id?: number; name: string; body: string; description?: string; onSaved?: () => void }
 
 /** Separator for composite keys; cannot occur in database identifiers typed by users. */
 const SEP = '\u0001'
@@ -44,6 +81,8 @@ interface State {
   activeTab: string
   dialog: Dialog | null
   notice: { kind: 'error' | 'info'; text: string } | null
+  /** Open a SQL editor on this connection once it has connected. */
+  pendingEditor: string | null
 
   loadConnections(): Promise<void>
   connect(connectionId: string, prompted?: ConnectionSecrets): Promise<void>
@@ -61,6 +100,10 @@ interface State {
   select(nodeId: string | null): void
   openObject(connectionId: string, object: SchemaObject): void
   closeTab(id: string): void
+  addTab(tab: Tab): void
+  removeTab(id: string): void
+  /** Opens a SQL editor on a connection, connecting first if needed. */
+  openEditor(connectionId: string): void
   setActiveTab(id: string): void
   openDialog(d: Dialog): void
   closeDialog(): void
@@ -115,6 +158,7 @@ export const useStore = create<State>()((set, get) => {
     activeTab: 'welcome',
     dialog: null,
     notice: null,
+    pendingEditor: null,
 
     async loadConnections() {
       const connections = await call('connections:list')
@@ -141,9 +185,16 @@ export const useStore = create<State>()((set, get) => {
           sessions: { ...s.sessions, [connectionId]: { sessionId: info.sessionId, serverVersion: info.serverVersion } },
           expanded: { ...s.expanded, [key('c', connectionId)]: true }
         }))
+        if (get().pendingEditor === connectionId) {
+          set({ pendingEditor: null })
+          editorHooks.newEditor(connectionId)
+        }
         await get().loadSchemas(connectionId)
       } catch (e) {
-        set((s) => ({ connectErrors: { ...s.connectErrors, [connectionId]: message(e) } }))
+        set((s) => ({
+          connectErrors: { ...s.connectErrors, [connectionId]: message(e) },
+          pendingEditor: s.pendingEditor === connectionId ? null : s.pendingEditor
+        }))
         get().notify('error', `${c.name}: ${message(e)}`)
       } finally {
         set((s) => ({ connecting: { ...s.connecting, [connectionId]: false } }))
@@ -151,6 +202,11 @@ export const useStore = create<State>()((set, get) => {
     },
 
     async disconnect(connectionId) {
+      // SQL editors on this connection close too, after asking about uncommitted work.
+      const editorTabs = get()
+        .tabs.filter((t) => t.kind === 'sql' && t.connectionId === connectionId)
+        .map((t) => t.id)
+      if (editorTabs.length && !(await editorHooks.requestClose(editorTabs))) return
       const session = get().sessions[connectionId]
       set((s) => {
         const sessions = { ...s.sessions }
@@ -161,8 +217,8 @@ export const useStore = create<State>()((set, get) => {
           objects: withoutConnection(s.objects, connectionId),
           columns: withoutConnection(s.columns, connectionId),
           expanded: { ...s.expanded, [key('c', connectionId)]: false },
-          tabs: s.tabs.filter((t) => t.kind !== 'object' || t.connectionId !== connectionId),
-          activeTab: s.tabs.some((t) => t.id === s.activeTab && t.kind === 'object' && t.connectionId === connectionId)
+          tabs: s.tabs.filter((t) => t.kind === 'welcome' || t.connectionId !== connectionId),
+          activeTab: s.tabs.some((t) => t.id === s.activeTab && t.kind !== 'welcome' && t.connectionId === connectionId)
             ? 'welcome'
             : s.activeTab
         }
@@ -204,10 +260,12 @@ export const useStore = create<State>()((set, get) => {
         schemas: {},
         objects: {},
         columns: {},
-        tabs: s.tabs.filter((t) => t.kind === 'welcome'),
-        activeTab: 'welcome',
+        // SQL editors stay open with their text; they reconnect on the next run.
+        tabs: s.tabs.filter((t) => t.kind !== 'object'),
+        activeTab: s.tabs.some((t) => t.id === s.activeTab && t.kind === 'sql') ? s.activeTab : 'welcome',
         notice: { kind: 'error', text: `${reason} All connections were closed.` }
       }))
+      editorHooks.sessionsLost(reason)
     },
 
     setExpanded(nodeId, open) {
@@ -256,12 +314,32 @@ export const useStore = create<State>()((set, get) => {
 
     closeTab(id) {
       if (id === 'welcome') return
+      const tab = get().tabs.find((t) => t.id === id)
+      if (tab?.kind === 'sql') void editorHooks.requestClose([id])
+      else get().removeTab(id)
+    },
+
+    removeTab(id) {
       set((s) => {
         const idx = s.tabs.findIndex((t) => t.id === id)
+        if (idx < 0) return s
         const tabs = s.tabs.filter((t) => t.id !== id)
         const activeTab = s.activeTab === id ? (tabs[Math.max(0, idx - 1)]?.id ?? 'welcome') : s.activeTab
         return { tabs, activeTab }
       })
+    },
+
+    addTab(tab) {
+      set((s) => ({ tabs: s.tabs.some((t) => t.id === tab.id) ? s.tabs : [...s.tabs, tab], activeTab: tab.id }))
+    },
+
+    openEditor(connectionId) {
+      if (get().sessions[connectionId]) {
+        editorHooks.newEditor(connectionId)
+        return
+      }
+      set({ pendingEditor: connectionId })
+      void get().connect(connectionId)
     },
 
     setActiveTab: (activeTab) => set({ activeTab }),

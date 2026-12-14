@@ -3,7 +3,7 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
 // Workspace packages ship TypeScript source, so they are bundled instead of externalized.
-const workspace = ['@meridian/core', '@meridian/ipc-contract']
+const workspace = ['@meridian/core', '@meridian/ipc-contract', '@meridian/sql-tools']
 
 export default defineConfig({
   main: {
@@ -21,6 +21,10 @@ export default defineConfig({
     build: { externalizeDeps: { exclude: workspace } }
   },
   renderer: {
-    plugins: [react()]
+    plugins: [react()],
+    resolve: {
+      // Monaco's export map only serves .js files; its stylesheets are imported through this alias.
+      alias: { '@monaco-esm': resolve(__dirname, '../../node_modules/monaco-editor/esm/vs') }
+    }
   }
 })
