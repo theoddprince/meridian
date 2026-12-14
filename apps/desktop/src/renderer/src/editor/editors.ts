@@ -1,5 +1,13 @@
 import { create } from 'zustand'
-import type { BindValue, Cell, ExecError, QueryColumn, StatementResult } from '@meridian/core'
+import {
+  ENGINES,
+  type BindValue,
+  type Cell,
+  type ExecError,
+  type ExplainResult,
+  type QueryColumn,
+  type StatementResult
+} from '@meridian/core'
 import type { FetchOutcome } from '@meridian/ipc-contract'
 import { findBinds, splitStatements, statementAt, type BindVariable, type Statement } from '@meridian/sql-tools'
 import { call, message } from '../api'
@@ -35,6 +43,15 @@ export interface LogEntry {
   sql?: string
 }
 
+export interface PlanState {
+  status: 'running' | 'ready' | 'error'
+  sql: string
+  analyzed: boolean
+  result?: ExplainResult
+  error?: string
+  elapsedMs?: number
+}
+
 export type BindInput = { type: 'text' | 'number' | 'null'; value: string }
 
 export interface EditorTab {
@@ -50,7 +67,9 @@ export interface EditorTab {
   stopRequested: boolean
   results: ResultSet[]
   log: LogEntry[]
-  /** A result id, or "messages". */
+  /** The last execution plan. */
+  plan: PlanState | null
+  /** A result id, "messages" or "plan". */
   activeResult: string
   side: 'none' | 'history' | 'snippets'
 }
@@ -64,6 +83,8 @@ interface EditorsState {
   openFile(connectionId: string): Promise<void>
   save(tabId: string, saveAs?: boolean): Promise<boolean>
   run(tabId: string, mode: 'statement' | 'script'): Promise<void>
+  /** Shows the plan of the statement at the cursor (or the selection); `analyze` runs it to measure it. */
+  explain(tabId: string, analyze: boolean): Promise<void>
   cancel(tabId: string): Promise<void>
   fetchMore(tabId: string, resultId: string, all?: boolean): Promise<void>
   commit(tabId: string): Promise<void>
@@ -264,6 +285,65 @@ export const useEditors = create<EditorsState>()((set, get) => {
     useStore.getState().removeTab(tabId)
   }
 
+  /**
+   * The statements to run (selection, statement at the cursor, or the whole script) and their bind
+   * values, asking for the values when there are binds. Null when there is nothing to do.
+   */
+  async function prepare(tabId: string, mode: 'statement' | 'script') {
+    const e = get().editors[tabId]
+    const c = connectionOf(tabId)
+    const model = getModel(tabId)
+    const ed = editorFor(tabId)
+    if (!e || !c || !model || e.running) return null
+    const text = model.getValue()
+
+    let statements: Statement[]
+    const sel = ed?.getSelection()
+    if (sel && !sel.isEmpty()) {
+      statements = splitStatements(text, c.engine, {
+        start: model.getOffsetAt(sel.getStartPosition()),
+        end: model.getOffsetAt(sel.getEndPosition())
+      })
+    } else if (mode === 'statement') {
+      const pos = ed?.getPosition()
+      const s = pos ? statementAt(text, model.getOffsetAt(pos), c.engine) : undefined
+      statements = s ? [s] : []
+    } else statements = splitStatements(text, c.engine)
+
+    if (!statements.length) {
+      useStore
+        .getState()
+        .notify('info', mode === 'statement' ? 'Place the cursor in a statement to run it.' : 'The editor is empty.')
+      return null
+    }
+
+    // Bind variables: ask once for every distinct name in the statements to run.
+    const caseless = c.engine === 'oracle' || c.engine === 'mssql'
+    const needed = new Map<string, BindVariable>()
+    const perStatement = statements.map((s) => (s.skipped ? [] : findBinds(s.text, c.engine)))
+    for (const b of perStatement.flat()) if (!needed.has(bindKey(b, caseless))) needed.set(bindKey(b, caseless), b)
+    // `inputs` and the remembered values are keyed by bindKey; the dialog works with placeholder names.
+    const inputs: Record<string, BindInput> = {}
+    if (needed.size) {
+      const memory = get().bindMemory[c.id] ?? {}
+      const initial = Object.fromEntries(
+        [...needed].filter(([k]) => memory[k]).map(([k, b]) => [b.name, memory[k] as BindInput])
+      )
+      const answer = await askBinds([...needed.values()], initial)
+      if (!answer) return null
+      for (const [k, b] of needed) inputs[k] = answer[b.name] ?? { type: 'null', value: '' }
+      set((s) => ({ bindMemory: { ...s.bindMemory, [c.id]: { ...s.bindMemory[c.id], ...inputs } } }))
+    }
+    const bindValues = (binds: BindVariable[]): BindValue[] =>
+      binds.map((b) => {
+        const input = inputs[bindKey(b, caseless)] ?? { type: 'null', value: '' }
+        const value = input.type === 'null' ? null : input.type === 'number' ? Number(input.value) : input.value
+        return { name: b.name, value }
+      })
+
+    return { c, model, ed, statements, perStatement, bindValues }
+  }
+
   return {
     editors: {},
     bindMemory: {},
@@ -287,6 +367,7 @@ export const useEditors = create<EditorsState>()((set, get) => {
         results: [],
         log: [],
         activeResult: 'messages',
+        plan: null,
         side: 'none'
       }
       set((s) => ({ editors: { ...s.editors, [id]: tab } }))
@@ -323,56 +404,9 @@ export const useEditors = create<EditorsState>()((set, get) => {
     },
 
     async run(tabId, mode) {
-      const e = get().editors[tabId]
-      const c = connectionOf(tabId)
-      const model = getModel(tabId)
-      const ed = editorFor(tabId)
-      if (!e || !c || !model || e.running) return
-      const text = model.getValue()
-
-      let statements: Statement[]
-      const sel = ed?.getSelection()
-      if (sel && !sel.isEmpty()) {
-        statements = splitStatements(text, c.engine, {
-          start: model.getOffsetAt(sel.getStartPosition()),
-          end: model.getOffsetAt(sel.getEndPosition())
-        })
-      } else if (mode === 'statement') {
-        const pos = ed?.getPosition()
-        const s = pos ? statementAt(text, model.getOffsetAt(pos), c.engine) : undefined
-        statements = s ? [s] : []
-      } else statements = splitStatements(text, c.engine)
-
-      if (!statements.length) {
-        useStore
-          .getState()
-          .notify('info', mode === 'statement' ? 'Place the cursor in a statement to run it.' : 'The editor is empty.')
-        return
-      }
-
-      // Bind variables: ask once for every distinct name in the statements to run.
-      const caseless = c.engine === 'oracle' || c.engine === 'mssql'
-      const needed = new Map<string, BindVariable>()
-      const perStatement = statements.map((s) => (s.skipped ? [] : findBinds(s.text, c.engine)))
-      for (const b of perStatement.flat()) if (!needed.has(bindKey(b, caseless))) needed.set(bindKey(b, caseless), b)
-      // `inputs` and the remembered values are keyed by bindKey; the dialog works with placeholder names.
-      const inputs: Record<string, BindInput> = {}
-      if (needed.size) {
-        const memory = get().bindMemory[c.id] ?? {}
-        const initial = Object.fromEntries(
-          [...needed].filter(([k]) => memory[k]).map(([k, b]) => [b.name, memory[k] as BindInput])
-        )
-        const answer = await askBinds([...needed.values()], initial)
-        if (!answer) return
-        for (const [k, b] of needed) inputs[k] = answer[b.name] ?? { type: 'null', value: '' }
-        set((s) => ({ bindMemory: { ...s.bindMemory, [c.id]: { ...s.bindMemory[c.id], ...inputs } } }))
-      }
-      const bindValues = (binds: BindVariable[]): BindValue[] =>
-        binds.map((b) => {
-          const input = inputs[bindKey(b, caseless)] ?? { type: 'null', value: '' }
-          const value = input.type === 'null' ? null : input.type === 'number' ? Number(input.value) : input.value
-          return { name: b.name, value }
-        })
+      const p = await prepare(tabId, mode)
+      if (!p) return
+      const { model, ed, statements, perStatement, bindValues } = p
 
       monaco.editor.setModelMarkers(model, 'meridian', [])
       patch(tabId, { running: true, stopRequested: false, results: [], activeResult: 'messages' })
@@ -429,6 +463,66 @@ export const useEditors = create<EditorsState>()((set, get) => {
       } finally {
         decorations?.clear()
         patch(tabId, { running: false, stopRequested: false })
+      }
+    },
+
+    async explain(tabId, analyze) {
+      const c = connectionOf(tabId)
+      if (!c) return
+      if (analyze && !ENGINES[c.engine].explainAnalyze) {
+        useStore.getState().notify('info', `${ENGINES[c.engine].label} shows the estimated plan only.`)
+        return
+      }
+      const p = await prepare(tabId, 'statement')
+      if (!p) return
+      const index = p.statements.findIndex((x) => !x.skipped)
+      const st = p.statements[index]
+      if (!st) return
+      const isQuery = /^\s*(\(\s*)*(SELECT|WITH|VALUES|TABLE)\b/i.test(st.text)
+      if (analyze && (!isQuery || c.environment === 'prod')) {
+        const answer = await choose(
+          'Explain Analyze',
+          `Explain Analyze runs the statement to measure it${isQuery ? '' : ', then rolls back what it changed'}.` +
+            (c.environment === 'prod' ? ` ${c.name} is a PRODUCTION connection.` : '') +
+            ' Run it?',
+          [{ label: 'Run and measure', value: 'yes', style: c.environment === 'prod' ? 'danger' : 'primary' }]
+        )
+        if (answer !== 'yes') return
+      }
+      monaco.editor.setModelMarkers(p.model, 'meridian', [])
+      patch(tabId, {
+        running: true,
+        plan: { status: 'running', sql: st.text, analyzed: analyze },
+        activeResult: 'plan'
+      })
+      try {
+        const sessionId = await ensureSession(tabId)
+        if (!sessionId) {
+          patch(tabId, { plan: null, activeResult: 'messages' })
+          return
+        }
+        let r
+        try {
+          r = await call('exec:explain', sessionId, st.text, p.bindValues(p.perStatement[index] ?? []), analyze)
+        } catch (err) {
+          sessionGone(tabId, err)
+          throw err
+        }
+        if (!r.ok) {
+          log(tabId, 'error', r.error.message, st.text)
+          markError(tabId, st, r.error)
+          patch(tabId, { plan: { status: 'error', sql: st.text, analyzed: analyze, error: r.error.message } })
+          return
+        }
+        patch(tabId, {
+          plan: { status: 'ready', sql: st.text, analyzed: analyze, result: r.result, elapsedMs: r.elapsedMs }
+        })
+        log(tabId, 'info', `${analyze ? 'Analyzed' : 'Explained'} in ${ms(r.elapsedMs)}.`, st.text)
+      } catch (err) {
+        log(tabId, 'error', message(err), st.text)
+        patch(tabId, { plan: { status: 'error', sql: st.text, analyzed: analyze, error: message(err) } })
+      } finally {
+        patch(tabId, { running: false })
       }
     },
 

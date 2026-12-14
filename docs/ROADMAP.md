@@ -69,7 +69,7 @@ The local toolchain is already present: Node 24, npm 11 and git.
 - Visual "create/alter table" designers that generate previewable DDL.
 - Source editors for views, procedures and packages (Oracle spec/body), with compile and error markers.
 
-**M4: Performance & DBA Tools (week 14–17)**
+**M4: Performance & DBA Tools (week 14–17)** ✅ Done. Plan parsing is unit-tested for every engine's format; PostgreSQL and SQLite are verified locally end to end; the driver suite covers explain, sessions, kill, locks, top SQL and metrics on MySQL, SQL Server and Oracle in the CI `integration` job.
 - Explain plan rendered as a tree/graph for each engine (Oracle `EXPLAIN PLAN`/`DBMS_XPLAN`, PG `EXPLAIN ANALYZE`, MSSQL showplan, MySQL `EXPLAIN FORMAT=JSON`).
 - Session browser with a kill-session action, locks, and a top-SQL view.
 - Server dashboard (a live charts panel).

@@ -14,9 +14,12 @@ import type {
   SchemaObject,
   TableDetails
 } from '../index'
+import { sqlitePlan, type ExplainResult } from '../plan'
 import {
   bool,
   checkConstraints,
+  noMonitor,
+  withoutTerminator,
   kindOfType,
   optStr,
   str,
@@ -310,6 +313,33 @@ class SqliteSession implements DbSession {
   async compileErrors(): Promise<CompileError[]> {
     return []
   }
+
+  async explain(sql: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult> {
+    if (analyze) throw new Error('SQLite can only show the estimated plan.')
+    this.closeOpen()
+    const rows = this.db
+      .prepare(`EXPLAIN QUERY PLAN ${withoutTerminator(sql)}`)
+      .all(...(sqliteArgs(binds) as never[])) as { id: number; parent: number; detail: string }[]
+    const depth = new Map<number, number>()
+    const raw = rows
+      .map((r) => {
+        const d = (depth.get(r.parent) ?? -1) + 1
+        depth.set(r.id, d)
+        return `${'  '.repeat(d)}${r.detail}`
+      })
+      .join('\n')
+    return {
+      plans: sqlitePlan(rows.map((r) => ({ id: Number(r.id), parent: Number(r.parent), detail: str(r.detail) }))),
+      raw,
+      analyzed: false
+    }
+  }
+
+  listSessions = noMonitor
+  killSession = noMonitor
+  listLocks = noMonitor
+  topStatements = noMonitor
+  serverMetrics = noMonitor
 
   async close(): Promise<void> {
     this.closeOpen()

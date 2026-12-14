@@ -6,14 +6,19 @@ import type {
   CompileError,
   ConstraintInfo,
   IndexInfo,
+  LockInfo,
   ObjectKind,
   ObjectSource,
   QueryColumn,
   QueryResult,
   SchemaInfo,
   SchemaObject,
-  TableDetails
+  ServerMetric,
+  ServerSession,
+  TableDetails,
+  TopStatement
 } from '../index'
+import { mssqlPlan, type ExplainResult } from '../plan'
 import {
   bool,
   DbError,
@@ -27,7 +32,8 @@ import {
   type DbSession,
   type Execution,
   type Row,
-  type SessionFactory
+  type SessionFactory,
+  withoutTerminator
 } from './types'
 
 interface MssqlColumn {
@@ -500,6 +506,177 @@ class MssqlSession implements DbSession {
 
   async compileErrors(): Promise<CompileError[]> {
     return []
+  }
+
+  async explain(text: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult> {
+    await this.closeOpen()
+    const stmt = withoutTerminator(text)
+    const run = async (): Promise<sql.IResult<Row>> => {
+      const req = this.pool.request()
+      for (const b of binds) req.input(b.name.slice(1), b.value)
+      try {
+        return await req.query(stmt)
+      } catch (e) {
+        throw mssqlError(e)
+      }
+    }
+    /** Plan XML from every result set that holds one (the showplan column). */
+    const plans = (r: sql.IResult<Row>): string[] =>
+      (r.recordsets as unknown as Row[][]).flatMap((rs) =>
+        rs.flatMap((row) =>
+          Object.entries(row)
+            .filter(([k]) => /showplan/i.test(k))
+            .map(([, v]) => str(v))
+        )
+      )
+    let xml: string[]
+    if (analyze) {
+      // STATISTICS XML runs the statement; undo its changes, keeping any transaction already open.
+      await this.pool
+        .request()
+        .batch(
+          'SET STATISTICS XML ON; IF @@TRANCOUNT > 0 SAVE TRANSACTION meridian_explain ELSE BEGIN TRANSACTION meridian_explain'
+        )
+      try {
+        xml = plans(await run())
+      } finally {
+        await this.pool
+          .request()
+          .batch('SET STATISTICS XML OFF; IF XACT_STATE() <> 0 ROLLBACK TRANSACTION meridian_explain')
+          .catch(() => undefined)
+      }
+    } else {
+      // SHOWPLAN_XML must be the only statement in its batch.
+      await this.pool.request().batch('SET SHOWPLAN_XML ON')
+      try {
+        xml = plans(await run())
+      } finally {
+        await this.pool
+          .request()
+          .batch('SET SHOWPLAN_XML OFF')
+          .catch(() => undefined)
+      }
+    }
+    if (!xml.length) throw new Error('SQL Server returned no plan for this statement.')
+    return {
+      plans: xml.flatMap(mssqlPlan),
+      raw: xml.join('\n\n'),
+      analyzed: analyze,
+      note: analyze ? 'The statement ran to measure it; its changes were rolled back.' : undefined
+    }
+  }
+
+  async listSessions(): Promise<ServerSession[]> {
+    const rows = await this.all(`
+      SELECT s.session_id, s.login_name, DB_NAME(s.database_id) AS db, s.program_name, s.host_name,
+             c.client_net_address, COALESCE(r.status, s.status) AS state,
+             r.wait_type, r.blocking_session_id, t.text AS sql_text,
+             DATEDIFF_BIG(millisecond, COALESCE(r.start_time, s.last_request_start_time), SYSDATETIME()) AS ms,
+             CASE WHEN s.session_id = @@SPID THEN 1 ELSE 0 END AS cur
+      FROM sys.dm_exec_sessions s
+      LEFT JOIN sys.dm_exec_connections c ON c.session_id = s.session_id
+      LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id
+      OUTER APPLY sys.dm_exec_sql_text(COALESCE(r.sql_handle, c.most_recent_sql_handle)) t
+      WHERE s.is_user_process = 1
+      ORDER BY s.session_id`)
+    return rows.map((r) => {
+      const blocker = Number(r['blocking_session_id'] ?? 0)
+      return {
+        id: str(r['session_id']),
+        user: optStr(r['login_name']) ?? undefined,
+        database: optStr(r['db']) ?? undefined,
+        program: optStr(r['program_name']) || undefined,
+        client: optStr(r['client_net_address']) ?? optStr(r['host_name']) ?? undefined,
+        state: optStr(r['state']) ?? undefined,
+        wait: optStr(r['wait_type']) ?? undefined,
+        sql: optStr(r['sql_text']) ?? undefined,
+        durationMs: r['ms'] === null ? undefined : Number(r['ms']),
+        blockedBy: blocker > 0 ? [String(blocker)] : [],
+        current: bool(r['cur'])
+      }
+    })
+  }
+
+  async killSession(id: string, what: 'query' | 'session'): Promise<void> {
+    if (what === 'query')
+      throw new Error('SQL Server cannot cancel another session’s statement; end the session instead.')
+    if (!/^\d+$/.test(id)) throw new Error(`Not a SQL Server session id: ${id}`)
+    await this.pool.request().batch(`KILL ${id}`)
+  }
+
+  async listLocks(): Promise<LockInfo[]> {
+    const rows = await this.all(`
+      SELECT l.request_session_id AS sid, l.resource_type, l.request_mode, l.request_status,
+             CASE l.resource_type
+               WHEN 'OBJECT' THEN OBJECT_SCHEMA_NAME(l.resource_associated_entity_id, l.resource_database_id) + '.' +
+                                  OBJECT_NAME(l.resource_associated_entity_id, l.resource_database_id)
+               WHEN 'DATABASE' THEN DB_NAME(l.resource_database_id)
+               ELSE DB_NAME(l.resource_database_id) + ': ' + RTRIM(l.resource_description)
+             END AS obj
+      FROM sys.dm_tran_locks l
+      WHERE l.request_session_id <> @@SPID AND NOT (l.resource_type = 'DATABASE' AND l.request_mode = 'S')
+      ORDER BY CASE l.request_status WHEN 'GRANT' THEN 1 ELSE 0 END, l.request_session_id`)
+    return rows.map((r) => ({
+      sessionId: str(r['sid']),
+      object: optStr(r['obj']) ?? undefined,
+      type: str(r['resource_type']).toLowerCase(),
+      mode: str(r['request_mode']),
+      granted: str(r['request_status']) === 'GRANT'
+    }))
+  }
+
+  async topStatements(limit: number): Promise<TopStatement[]> {
+    const rows = await this.all(
+      `SELECT TOP (@p1)
+              SUBSTRING(t.text, qs.statement_start_offset / 2 + 1,
+                (CASE qs.statement_end_offset WHEN -1 THEN DATALENGTH(t.text) ELSE qs.statement_end_offset END
+                  - qs.statement_start_offset) / 2 + 1) AS sql_text,
+              qs.execution_count, qs.total_elapsed_time / 1000.0 AS total_ms,
+              qs.total_elapsed_time / 1000.0 / NULLIF(qs.execution_count, 0) AS mean_ms, qs.total_rows
+       FROM sys.dm_exec_query_stats qs
+       CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t
+       ORDER BY qs.total_elapsed_time DESC`,
+      [limit]
+    )
+    return rows.map((r) => ({
+      sql: str(r['sql_text']).trim(),
+      calls: Number(r['execution_count']),
+      totalMs: Number(r['total_ms']),
+      meanMs: r['mean_ms'] === null ? null : Number(r['mean_ms']),
+      rows: r['total_rows'] === null ? null : Number(r['total_rows'])
+    }))
+  }
+
+  async serverMetrics(): Promise<ServerMetric[]> {
+    const rows = await this.all(`
+      SELECT RTRIM(counter_name) AS name, cntr_value FROM sys.dm_os_performance_counters
+      WHERE (object_name LIKE '%SQL Statistics%' AND counter_name IN ('Batch Requests/sec', 'SQL Compilations/sec'))
+         OR (object_name LIKE '%General Statistics%' AND counter_name = 'User Connections')
+         OR (object_name LIKE '%Buffer Manager%' AND counter_name IN ('Page life expectancy', 'Page reads/sec', 'Page lookups/sec'))
+         OR (object_name LIKE '%:Databases%' AND counter_name = 'Transactions/sec' AND instance_name = '_Total')
+         OR (object_name LIKE '%:Locks%' AND counter_name = 'Lock Waits/sec' AND instance_name = '_Total')
+      UNION ALL
+      SELECT 'Active requests', COUNT(*) FROM sys.dm_exec_requests r
+      JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id WHERE s.is_user_process = 1`)
+    const v = new Map(rows.map((r) => [str(r['name']), Number(str(r['cntr_value']))]))
+    const m = (name: string, label: string, kind: ServerMetric['kind']): ServerMetric => ({
+      key: name,
+      label,
+      value: v.get(name) ?? 0,
+      kind
+    })
+    // The "/sec" counters are cumulative: the dashboard turns them into rates.
+    return [
+      m('User Connections', 'Sessions', 'gauge'),
+      m('Active requests', 'Active requests', 'gauge'),
+      m('Batch Requests/sec', 'Batches', 'counter'),
+      m('Transactions/sec', 'Transactions', 'counter'),
+      m('SQL Compilations/sec', 'Compilations', 'counter'),
+      m('Lock Waits/sec', 'Lock waits', 'counter'),
+      m('Page lookups/sec', 'Page lookups', 'counter'),
+      m('Page reads/sec', 'Page reads from disk', 'counter'),
+      m('Page life expectancy', 'Page life expectancy (s)', 'gauge')
+    ]
   }
 
   async close(): Promise<void> {

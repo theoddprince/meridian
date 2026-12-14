@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Code,
@@ -18,7 +19,7 @@ import {
   TriangleAlert,
   Unplug
 } from 'lucide-react'
-import { ENVIRONMENTS } from '@meridian/core'
+import { ENGINES, ENVIRONMENTS } from '@meridian/core'
 import { quoteIdent } from '@meridian/sql-tools'
 import { useEditors } from '../editor/editors'
 import { hasSource, openObjectAt } from '../objects/objects'
@@ -171,6 +172,9 @@ export function ConnectionTree(): React.JSX.Element {
           : { label: 'Connect', icon: Plug, onSelect: () => void s.connect(c.id), disabled: row.connecting },
         { label: 'Refresh', icon: RefreshCw, onSelect: () => s.refreshConnection(c.id), disabled: !row.connected },
         { label: 'New SQL Editor', icon: FileCode2, onSelect: () => s.openEditor(c.id), disabled: row.connecting },
+        ...(ENGINES[c.engine].monitor
+          ? [{ label: 'Server Monitor', icon: Activity, onSelect: () => s.openMonitor(c.id), disabled: !row.connected }]
+          : []),
         {
           label: 'Edit Connection…',
           icon: Pencil,

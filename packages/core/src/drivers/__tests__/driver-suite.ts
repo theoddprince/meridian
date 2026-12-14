@@ -1,6 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { splitStatements } from '@meridian/sql-tools'
-import type { Cell, ConnectionConfig, ConnectionSecrets, ObjectKind, QueryColumn, SchemaObject } from '../../index'
+import {
+  ENGINES,
+  type Cell,
+  type ConnectionConfig,
+  type ConnectionSecrets,
+  type ObjectKind,
+  type PlanNode,
+  type QueryColumn,
+  type SchemaObject
+} from '../../index'
 import { openSession, testConnection, type DbSession, type Execution } from '../index'
 
 /** Statements for the execution checks, in each engine's own dialect. */
@@ -331,6 +340,96 @@ export function driverSuite(name: string, getFixture: () => DriverFixture | Prom
         expect(errors[0]?.line).toBe(1)
         expect(errors[0]?.message).toMatch(/NO_SUCH_PROC/i)
         await session.query('DROP PROCEDURE p_broken')
+      })
+    })
+
+    describe('plans and monitoring', () => {
+      const all = (nodes: PlanNode[]): PlanNode[] => nodes.flatMap((n) => [n, ...all(n.children)])
+      /** Accounts without V$ access (the CI Oracle user) get a clear message instead of data. */
+      const privileged = async <T>(fn: () => Promise<T>): Promise<T | null> => {
+        try {
+          return await fn()
+        } catch (e) {
+          if (fx.config.engine === 'oracle' && /V\$ views|ALTER SYSTEM privilege/.test(String((e as Error).message)))
+            return null
+          throw e
+        }
+      }
+      const where = (): string => `${fx.columns.pk} = 1`
+
+      beforeAll(async () => {
+        await session.query(`INSERT INTO ${fx.exec.table} (${fx.columns.pk}, ${fx.columns.notNull}) VALUES (1, 'plan')`)
+      })
+      afterAll(async () => {
+        await session.query(`DELETE FROM ${fx.exec.table} WHERE ${where()}`).catch(() => undefined)
+      })
+
+      it('explains a query', async () => {
+        const r = await session.explain(`SELECT * FROM ${fx.exec.table} WHERE ${where()};`, [], false)
+        expect(r.analyzed).toBe(false)
+        expect(r.plans.length).toBeGreaterThan(0)
+        expect(r.raw.length).toBeGreaterThan(0)
+        const text = JSON.stringify(r.plans).toLowerCase()
+        expect(text).toContain(fx.table.toLowerCase())
+        // The session is usable afterwards and has no transaction left open.
+        expect(await session.transactionOpen()).toBe(false)
+        expect((await runAll(session, fx.exec.series(1)))[0]?.rows).toHaveLength(1)
+      })
+
+      it('measures a statement with EXPLAIN ANALYZE and rolls back its changes', async () => {
+        if (!ENGINES[fx.config.engine].explainAnalyze) return
+        const r = await session.explain(`SELECT * FROM ${fx.exec.table} WHERE ${where()}`, [], true)
+        expect(r.analyzed).toBe(true)
+        expect(all(r.plans).some((n) => n.actualRows !== undefined)).toBe(true)
+        if (fx.config.engine === 'mysql') return // MySQL's EXPLAIN ANALYZE takes only queries.
+        await session.explain(
+          `UPDATE ${fx.exec.table} SET ${fx.columns.notNull} = 'changed' WHERE ${where()}`,
+          [],
+          true
+        )
+        const after = await session.query(`SELECT ${fx.columns.notNull} FROM ${fx.exec.table} WHERE ${where()}`)
+        expect(after.rows[0]?.[0]).toBe('plan')
+        expect(await session.transactionOpen()).toBe(false)
+      })
+
+      it('lists sessions and ends another one', async () => {
+        if (!ENGINES[fx.config.engine].monitor) {
+          await expect(session.listSessions()).rejects.toThrow(/SQLite runs inside Meridian/)
+          return
+        }
+        const victim = await openSession(fx.config, fx.secrets)
+        try {
+          const seen = await privileged(() => victim.listSessions())
+          if (!seen) return
+          const me = seen.find((x) => x.current)
+          expect(me?.id).toBeTruthy()
+          const fromOther = await session.listSessions()
+          expect(fromOther.find((x) => x.current)?.id).not.toBe(me?.id)
+          expect(fromOther.map((x) => x.id)).toContain(me?.id)
+          if ((await privileged(() => session.killSession(me?.id ?? '', 'session'))) === null) return
+          await new Promise((r) => setTimeout(r, 500))
+          await expect(runAll(victim, fx.exec.series(1))).rejects.toThrow()
+        } finally {
+          await victim.close().catch(() => undefined)
+        }
+      })
+
+      it('reads locks, top statements and server metrics', async () => {
+        if (!ENGINES[fx.config.engine].monitor) return
+        const locks = await privileged(() => session.listLocks())
+        if (locks) for (const l of locks) expect(typeof l.granted).toBe('boolean')
+        const top = await privileged(() =>
+          session.topStatements(5).catch((e: unknown) => {
+            // pg_stat_statements is an optional extension.
+            if (/pg_stat_statements is not available/.test(String((e as Error).message))) return []
+            throw e
+          })
+        )
+        if (top) expect(top.length).toBeLessThanOrEqual(5)
+        const metrics = await privileged(() => session.serverMetrics())
+        if (!metrics) return
+        expect(metrics.find((m) => m.label === 'Sessions')?.value).toBeGreaterThan(0)
+        for (const m of metrics) expect(Number.isFinite(m.value), m.key).toBe(true)
       })
     })
   })
