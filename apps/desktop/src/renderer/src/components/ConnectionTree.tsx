@@ -161,6 +161,16 @@ export function ConnectionTree(): React.JSX.Element {
       case 'Enter':
         activate(row)
         break
+      case 'ContextMenu':
+      case 'F10': {
+        if (e.key === 'F10' && !e.shiftKey) return
+        // The keyboard's menu key or Shift+F10: the row's menu, next to the row.
+        const items = menuFor(row)
+        const el = scrollRef.current?.querySelector<HTMLElement>('.tree-row.selected')
+        const r = el?.getBoundingClientRect()
+        if (items.length && r) setMenu({ x: r.left + 24, y: r.bottom, items })
+        break
+      }
       default:
         return
     }

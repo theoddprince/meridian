@@ -34,7 +34,7 @@ export const ENGINE_COLORS: Record<EngineId, string> = {
   postgres: '#336791',
   mssql: '#a91d22',
   mysql: '#00758f',
-  sqlite: '#0f80cc'
+  sqlite: '#0b6fb3'
 }
 
 export const ENGINE_SHORT: Record<EngineId, string> = {

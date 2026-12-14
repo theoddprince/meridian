@@ -18,7 +18,7 @@ type Handler<C extends InvokeChannel> = (
   ...args: InvokeChannels[C]['args']
 ) => Promise<InvokeChannels[C]['result']> | InvokeChannels[C]['result']
 
-function handle<C extends InvokeChannel>(channel: C, fn: Handler<C>): void {
+export function handle<C extends InvokeChannel>(channel: C, fn: Handler<C>): void {
   ipcMain.handle(channel, (_e, ...args) => fn(...(args as InvokeChannels[C]['args'])))
 }
 
@@ -41,7 +41,13 @@ const SQL_FILTERS = [
 ]
 const MAX_FILE_BYTES = 50 * 1024 * 1024
 
-export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: AppStore): void {
+export function registerIpc(
+  store: ConnectionStore,
+  worker: DbWorker,
+  appStore: AppStore,
+  /** Throws once the trial or license no longer allows connecting to databases. */
+  assertLicensed: () => void
+): void {
   /** sessionId -> connectionId, so deleting a connection closes its sessions. */
   const sessions = new Map<string, string>()
   /** Editor sessions, whose statements are recorded in the history. */
@@ -98,12 +104,14 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
     store.delete(id)
   })
   handle('connections:test', (config, changes) => {
+    assertLicensed()
     // Editing a saved connection: start from its stored secrets so an untouched password still works.
     const stored = config.id && store.has(config.id) ? store.get(config.id).secrets : {}
     return worker.call('test', { config, secrets: applyChanges(stored, changes) })
   })
 
   handle('session:open', async (connectionId, typed, options) => {
+    assertLicensed()
     const { config, secrets } = store.get(connectionId)
     // Only the secrets actually typed; an absent field must not blank out a remembered one.
     const prompted = typed

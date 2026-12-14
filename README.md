@@ -91,6 +91,20 @@ Compare Schemas.
 - **Query builder** joins tables through their foreign keys, with columns, aggregates, filters, sorting and a
   limit, and shows the SQL for the connection's dialect as you build.
 
+## Licensing, updates and crash reports
+
+- **Licensing** (Help → License): a 14-day trial, then a license key activated through Keygen. Activation
+  registers an anonymous hash of the computer and checks out a signed certificate that keeps the app working
+  offline for 14 days; it renews at each start. When the trial or license ends, only connecting to databases
+  is paused. Builds made without a Keygen account have licensing off.
+- **Updates** come from GitHub Releases: checked at start-up and every six hours (can be turned off in
+  Settings), downloaded in the background, installed on quit or with **Restart to update**.
+- **Crash reports** (Sentry) are off unless the user turns them on in Settings. Reports carry the error and
+  versions only: no breadcrumbs, queries, data, connection details, file paths or user names.
+- **Help → About** has the EULA, the privacy notice and the third-party notices (generated at build time).
+
+User documentation: [docs/guide](docs/guide/README.md). Releasing and signing: [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Development
 
 Requires Node 24+.
@@ -103,10 +117,12 @@ npm run build        # production bundle into apps/desktop/out
 npm run smoke -- shot.png   # launch built app, verify DB worker, save screenshot
 npm run test:integration   # drivers against real servers (see docs/TESTING.md)
 npm run test:e2e     # drive the built app with Playwright
-npm run dist         # unsigned installer (NSIS on Windows, universal DMG on macOS)
+npm run dist         # installer (NSIS on Windows, universal DMG + ZIP on macOS); signed when credentials are set
 ```
 
-CI (`.github/workflows/ci.yml`) runs lint, typecheck, tests, build, the smoke test and packaging on `windows-latest` and `macos-latest`.
+CI (`.github/workflows/ci.yml`) runs lint, typecheck, tests, build, the smoke test, end-to-end tests and unsigned
+packaging on `windows-latest` and `macos-latest`. Pushing a `v*` tag runs `.github/workflows/release.yml`, which
+builds, signs and uploads to a draft GitHub release (see [docs/RELEASING.md](docs/RELEASING.md)).
 
 ## License
 

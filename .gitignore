@@ -6,3 +6,5 @@ release/
 .DS_Store
 .env*
 coverage/
+# Generated at build time (npm run notices)
+apps/desktop/resources/legal/THIRD_PARTY_NOTICES.txt

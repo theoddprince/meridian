@@ -7,6 +7,7 @@ import type {
   SchemaInfo,
   SchemaObject
 } from '@meridian/core'
+import type { LegalDocument } from '@meridian/ipc-contract'
 import type { BindVariable } from '@meridian/sql-tools'
 import { call, message } from './api'
 import type { BindInput } from './editor/editors'
@@ -91,6 +92,9 @@ export type Dialog =
       source: { kind: 'table'; schema: string; name: string } | { kind: 'query'; sql: string; title: string }
     }
   | { kind: 'import'; connectionId: string; schema: string; table?: string }
+  | { kind: 'settings' }
+  | { kind: 'license' }
+  | { kind: 'about'; doc?: LegalDocument }
   | {
       kind: 'review'
       title: string

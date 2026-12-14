@@ -81,7 +81,7 @@ The local toolchain is already present: Node 24, npm 11 and git.
 - Query builder (visual).
 - PL/SQL debugger: stretch goal, Oracle only.
 
-**M6: Commercial Readiness (week 22–25)**
+**M6: Commercial Readiness (week 22–25)** ✅ Built; the accounts it plugs into are still to be set up (Azure Trusted Signing, an Apple Developer ID, Keygen, Sentry; see docs/RELEASING.md). Everything switches on when their settings are present. Licensing, updates and crash reports are unit-tested and tested end to end against local fakes of Keygen and Sentry; accessibility is checked with axe-core (WCAG 2.1 AA) in both themes plus keyboard tests; the unsigned Windows installer was built and launched with its security fuses. Not done: MSI (electron-updater only updates NSIS installs, see RELEASING.md), a hosted docs site (the guide is in docs/guide), and legal review of the EULA and privacy notice. The trademark check found conflicting "Meridian" marks (docs/TRADEMARK.md): an attorney's clearance is needed.
 - Code signing:
   - Windows: an EV/OV certificate via Azure Trusted Signing
   - macOS: a Developer ID certificate plus notarization

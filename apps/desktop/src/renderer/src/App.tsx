@@ -33,6 +33,8 @@ import { useEditors } from './editor/editors'
 import { registerSqlLanguageServices } from './editor/language'
 import { SqlEditor } from './editor/SqlEditor'
 import { Logo } from './Logo'
+import { useRelease } from './app/release'
+import { ReleaseStatus } from './app/ReleaseDialogs'
 import { useStore } from './store'
 
 const SEP = '\u0001'
@@ -82,6 +84,7 @@ export function App(): React.JSX.Element {
     ping()
     const t = setInterval(ping, 5000)
     registerSqlLanguageServices()
+    const offRelease = useRelease.getState().start()
     const offMenu = on('menu:new-connection', () => useStore.getState().openDialog({ kind: 'connection' }))
     const offReset = on('sessions:reset', (reason) => useStore.getState().resetSessions(reason))
     const activeConnection = (): string | undefined => {
@@ -187,6 +190,7 @@ export function App(): React.JSX.Element {
       offCompare()
       window.removeEventListener('keydown', onKey)
       offClose()
+      offRelease()
     }
   }, [])
 
@@ -334,12 +338,12 @@ export function App(): React.JSX.Element {
       <div className="resizer" onMouseDown={startResize} role="separator" aria-orientation="vertical" />
 
       <main className="workspace">
-        <div className="tabs" role="tablist">
+        <div className="tabs" role="tablist" aria-label="Open tabs">
           {st.tabs.map((t) => (
+            // The tab and its close button are siblings: a control inside a tab is unreachable for screen readers.
             <div
               key={t.id}
-              role="tab"
-              aria-selected={t.id === st.activeTab}
+              role="presentation"
               className={`tab ${t.id === st.activeTab ? 'active' : ''}`}
               onClick={() => st.setActiveTab(t.id)}
               onMouseDown={(e) => e.button === 1 && st.closeTab(t.id)}
@@ -357,33 +361,56 @@ export function App(): React.JSX.Element {
                           : undefined
               }
             >
-              {t.kind !== 'welcome' && <TabEnv connectionId={t.connectionId} />}
-              {t.kind === 'welcome' ? (
-                'Welcome'
-              ) : t.kind === 'sql' ? (
-                <EditorTabLabel id={t.id} />
-              ) : t.kind === 'monitor' ? (
-                <>
-                  <Activity size={12} /> Monitor
-                </>
-              ) : t.kind === 'compare' ? (
-                <>
-                  <GitCompareArrows size={12} /> Compare
-                </>
-              ) : t.kind === 'erd' ? (
-                <>
-                  <Workflow size={12} /> {t.schema} diagram
-                </>
-              ) : t.kind === 'builder' ? (
-                <>
-                  <Blocks size={12} /> Query builder
-                </>
-              ) : (
-                <ObjectTabLabel id={t.id} label={t.kind === 'object' ? t.object.name : 'New table'} />
-              )}
+              <button
+                type="button"
+                role="tab"
+                className="tab-label"
+                aria-selected={t.id === st.activeTab}
+                tabIndex={t.id === st.activeTab ? 0 : -1}
+                aria-keyshortcuts={t.kind === 'welcome' ? undefined : 'Delete'}
+                onKeyDown={(e) => {
+                  if (e.key === 'Delete' && t.kind !== 'welcome') return st.closeTab(t.id)
+                  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+                  const i = st.tabs.findIndex((x) => x.id === t.id)
+                  const next = st.tabs[(i + (e.key === 'ArrowRight' ? 1 : st.tabs.length - 1)) % st.tabs.length]
+                  if (!next) return
+                  st.setActiveTab(next.id)
+                  const row = e.currentTarget.closest('[role=tablist]')
+                  requestAnimationFrame(() => row?.querySelector<HTMLElement>('.tab.active [role=tab]')?.focus())
+                }}
+              >
+                {t.kind !== 'welcome' && <TabEnv connectionId={t.connectionId} />}
+                {t.kind === 'welcome' ? (
+                  'Welcome'
+                ) : t.kind === 'sql' ? (
+                  <EditorTabLabel id={t.id} />
+                ) : t.kind === 'monitor' ? (
+                  <>
+                    <Activity size={12} /> Monitor
+                  </>
+                ) : t.kind === 'compare' ? (
+                  <>
+                    <GitCompareArrows size={12} /> Compare
+                  </>
+                ) : t.kind === 'erd' ? (
+                  <>
+                    <Workflow size={12} /> {t.schema} diagram
+                  </>
+                ) : t.kind === 'builder' ? (
+                  <>
+                    <Blocks size={12} /> Query builder
+                  </>
+                ) : (
+                  <ObjectTabLabel id={t.id} label={t.kind === 'object' ? t.object.name : 'New table'} />
+                )}
+              </button>
               {t.kind !== 'welcome' && (
+                // Out of the tab order (a tab list may hold only tabs); keyboard users press Delete on the tab.
                 <button
+                  type="button"
                   className="tab-close"
+                  tabIndex={-1}
+                  aria-hidden="true"
                   aria-label="Close tab"
                   onClick={(e) => {
                     e.stopPropagation()
@@ -442,6 +469,7 @@ export function App(): React.JSX.Element {
           </span>
         )}
         <span className="spacer" />
+        <ReleaseStatus />
         {info && (
           <span>
             v{info.version} · {info.platform}/{info.arch}

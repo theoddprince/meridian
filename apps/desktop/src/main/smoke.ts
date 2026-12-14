@@ -15,6 +15,14 @@ export function runSmokeTest(win: BrowserWindow, outPath: string): void {
         await new Promise((r) => setTimeout(r, 300))
         writeFileSync(outPath, (await win.webContents.capturePage()).toPNG())
         console.log(`SMOKE OK: screenshot saved to ${outPath}`)
+        // Reports what the packaged app sees: its version, license state and the update feed's answer.
+        const report = (await win.webContents.executeJavaScript(`Promise.all([
+          window.meridian.invoke('app:info'),
+          window.meridian.invoke('license:status'),
+          window.meridian.invoke('update:check'),
+          window.meridian.invoke('app:legal', 'eula').then((t) => t.slice(0, 40))
+        ])`)) as unknown[]
+        console.log(`SMOKE INFO: ${JSON.stringify(report)}`)
         app.exit(0)
         return
       }

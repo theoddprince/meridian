@@ -173,6 +173,54 @@ export interface HistoryQuery {
   limit?: number
 }
 
+/**
+ * License state. "disabled" is a build without a licensing account (development and private builds):
+ * nothing is restricted. "expired" blocks opening connections until a license is activated.
+ */
+export type LicenseStatus =
+  | { state: 'disabled' }
+  | { state: 'trial'; daysLeft: number; endsAt: number }
+  | { state: 'expired'; reason: string }
+  | {
+      state: 'licensed'
+      /** The key with all but its last characters hidden. */
+      key: string
+      name?: string
+      /** When the license itself ends (ISO), or null for a perpetual license. */
+      licenseExpiry: string | null
+      /** Until when the license works without reaching the licensing server. */
+      offlineUntil: number
+      checkedAt: number
+    }
+
+export type UpdateStatus =
+  | { state: 'unsupported'; reason: string }
+  | { state: 'idle' }
+  | { state: 'checking' }
+  | { state: 'available'; version: string }
+  | { state: 'none'; checkedAt: number }
+  | { state: 'downloading'; version: string; percent: number }
+  | { state: 'ready'; version: string }
+  | { state: 'error'; message: string }
+
+export interface AppSettings {
+  /** Check for updates at start-up and every few hours, and download them in the background. */
+  autoUpdate: boolean
+  /** Send crash and error reports. Off unless the user turns it on; takes effect after a restart. */
+  crashReports: boolean
+}
+
+export interface AppCapabilities {
+  /** This build was given a crash-report destination (DSN); without one the setting does nothing. */
+  crashReporting: boolean
+  /** Whether crash reporting is running in this session (it starts only at launch). */
+  crashReportingActive: boolean
+  licensing: boolean
+  updates: boolean
+}
+
+export type LegalDocument = 'eula' | 'notices' | 'privacy'
+
 export interface Snippet {
   id: number
   name: string
@@ -279,6 +327,21 @@ export interface InvokeChannels {
   'meta:ddl': { args: [sessionId: string, object: SchemaObject]; result: string }
   'meta:source': { args: [sessionId: string, object: SchemaObject]; result: ObjectSource }
   'meta:errors': { args: [sessionId: string, object: SchemaObject, type: string]; result: CompileError[] }
+
+  'settings:get': { args: []; result: { settings: AppSettings; capabilities: AppCapabilities } }
+  'settings:set': { args: [changes: Partial<AppSettings>]; result: AppSettings }
+  'license:status': { args: []; result: LicenseStatus }
+  'license:activate': { args: [key: string]; result: LicenseStatus }
+  'license:deactivate': { args: []; result: LicenseStatus }
+  'update:status': { args: []; result: UpdateStatus }
+  'update:check': { args: []; result: UpdateStatus }
+  /** Quits and installs a downloaded update; the usual close prompts still apply. */
+  'update:install': { args: []; result: void }
+  /** Text of a document shipped with the app. */
+  'app:legal': { args: [doc: LegalDocument]; result: string }
+  /** An error the renderer could not handle; sent on only if the user turned crash reports on. */
+  'app:report-error': { args: [error: { message: string; stack?: string; source: string }]; result: void }
+  'app:open-external': { args: [url: string]; result: void }
 }
 
 export type InvokeChannel = keyof InvokeChannels
@@ -330,7 +393,18 @@ export const INVOKE_CHANNELS = [
   'meta:table',
   'meta:ddl',
   'meta:source',
-  'meta:errors'
+  'meta:errors',
+  'settings:get',
+  'settings:set',
+  'license:status',
+  'license:activate',
+  'license:deactivate',
+  'update:status',
+  'update:check',
+  'update:install',
+  'app:legal',
+  'app:report-error',
+  'app:open-external'
 ] as const satisfies readonly InvokeChannel[]
 
 /** Events pushed from main to the renderer. */
@@ -347,6 +421,11 @@ export interface EventChannels {
   'task:progress': [progress: TaskProgress]
   'menu:compare': []
   'menu:import': []
+  'update:status': [status: UpdateStatus]
+  'license:status': [status: LicenseStatus]
+  'menu:settings': []
+  'menu:license': []
+  'menu:about': []
 }
 
 export type EventChannel = keyof EventChannels
@@ -361,7 +440,12 @@ export const EVENT_CHANNELS = [
   'sessions:reset',
   'task:progress',
   'menu:compare',
-  'menu:import'
+  'menu:import',
+  'update:status',
+  'license:status',
+  'menu:settings',
+  'menu:license',
+  'menu:about'
 ] as const satisfies readonly EventChannel[]
 
 /** API exposed on `window.meridian` by the preload script. */
