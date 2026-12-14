@@ -3,13 +3,17 @@
  * Every channel is declared once here; preload, main and worker are typed against it.
  */
 import type {
+  BindValue,
+  Cell,
   ColumnInfo,
   ConnectionConfig,
   ConnectionSecrets,
   ConnectionSummary,
+  ExecError,
   ObjectKind,
   SchemaInfo,
   SchemaObject,
+  StatementResult,
   TestResult
 } from '@meridian/core'
 
@@ -41,6 +45,67 @@ export interface SessionInfo {
   serverVersion: string
 }
 
+export interface SessionOpenOptions {
+  /** A SQL editor session: collects server output (DBMS_OUTPUT) and records history. */
+  editor?: boolean
+}
+
+/** Outcome of running one statement. Errors are data here so their position and messages survive IPC. */
+export type ExecOutcome =
+  | {
+      ok: true
+      results: StatementResult[]
+      /** False while a row result still has rows to fetch; more results may follow it. */
+      complete: boolean
+      messages: string[]
+      elapsedMs: number
+      transactionOpen: boolean
+    }
+  | { ok: false; error: ExecError; messages: string[]; elapsedMs: number; transactionOpen: boolean }
+
+export type FetchOutcome =
+  | {
+      ok: true
+      rows: Cell[][]
+      done: boolean
+      /** Results that followed this one, read once it was exhausted. */
+      following: StatementResult[]
+      complete: boolean
+      messages: string[]
+      transactionOpen: boolean
+    }
+  | { ok: false; error: ExecError; messages: string[]; transactionOpen: boolean }
+
+export interface HistoryEntry {
+  id: number
+  connectionId: string
+  connectionName: string
+  sql: string
+  executedAt: number
+  elapsedMs: number
+  rowCount: number | null
+  error: string | null
+}
+
+export interface HistoryQuery {
+  search?: string
+  connectionId?: string
+  limit?: number
+}
+
+export interface Snippet {
+  id: number
+  name: string
+  /** Text inserted; Monaco snippet syntax (${1:placeholder}) is allowed. */
+  body: string
+  description?: string
+}
+
+export interface OpenedFile {
+  path: string
+  content: string
+}
+
 export interface OpenFileOptions {
   title?: string
   filters?: { name: string; extensions: string[] }[]
@@ -60,8 +125,30 @@ export interface InvokeChannels {
   'connections:test': { args: [config: ConnectionConfig, secrets: SecretChanges]; result: TestResult }
 
   /** `prompted` carries secrets the user typed at connect time; they are not stored. */
-  'session:open': { args: [connectionId: string, prompted?: ConnectionSecrets]; result: SessionInfo }
+  'session:open': {
+    args: [connectionId: string, prompted?: ConnectionSecrets, options?: SessionOpenOptions]
+    result: SessionInfo
+  }
   'session:close': { args: [sessionId: string]; result: void }
+
+  'exec:run': { args: [sessionId: string, sql: string, binds: BindValue[], pageSize: number]; result: ExecOutcome }
+  'exec:fetch': { args: [sessionId: string, cursorId: string, count: number]; result: FetchOutcome }
+  'exec:cancel': { args: [sessionId: string]; result: void }
+  /** Returns whether a transaction is still open afterwards. */
+  'tx:autocommit': { args: [sessionId: string, on: boolean]; result: boolean }
+  'tx:commit': { args: [sessionId: string]; result: boolean }
+  'tx:rollback': { args: [sessionId: string]; result: boolean }
+
+  'history:list': { args: [query: HistoryQuery]; result: HistoryEntry[] }
+  'history:delete': { args: [id: number]; result: void }
+  'history:clear': { args: []; result: void }
+  'snippets:list': { args: []; result: Snippet[] }
+  'snippets:save': { args: [snippet: Omit<Snippet, 'id'> & { id?: number }]; result: Snippet }
+  'snippets:delete': { args: [id: number]; result: void }
+
+  'file:open': { args: []; result: OpenedFile | null }
+  /** Writes to `path`, or asks for a path when it is null. Returns the path written, or null if cancelled. */
+  'file:save': { args: [path: string | null, content: string, suggestedName?: string]; result: string | null }
 
   'meta:schemas': { args: [sessionId: string]; result: SchemaInfo[] }
   'meta:objects': { args: [sessionId: string, schema: string, kind: ObjectKind]; result: SchemaObject[] }
@@ -81,6 +168,20 @@ export const INVOKE_CHANNELS = [
   'connections:test',
   'session:open',
   'session:close',
+  'exec:run',
+  'exec:fetch',
+  'exec:cancel',
+  'tx:autocommit',
+  'tx:commit',
+  'tx:rollback',
+  'history:list',
+  'history:delete',
+  'history:clear',
+  'snippets:list',
+  'snippets:save',
+  'snippets:delete',
+  'file:open',
+  'file:save',
   'meta:schemas',
   'meta:objects',
   'meta:columns'
@@ -89,13 +190,24 @@ export const INVOKE_CHANNELS = [
 /** Events pushed from main to the renderer. */
 export interface EventChannels {
   'menu:new-connection': []
+  'menu:new-editor': []
+  'menu:open-file': []
+  'menu:save-file': []
+  'menu:save-file-as': []
   /** The DB worker restarted; every open session is gone. */
   'sessions:reset': [reason: string]
 }
 
 export type EventChannel = keyof EventChannels
 
-export const EVENT_CHANNELS = ['menu:new-connection', 'sessions:reset'] as const satisfies readonly EventChannel[]
+export const EVENT_CHANNELS = [
+  'menu:new-connection',
+  'menu:new-editor',
+  'menu:open-file',
+  'menu:save-file',
+  'menu:save-file-as',
+  'sessions:reset'
+] as const satisfies readonly EventChannel[]
 
 /** API exposed on `window.meridian` by the preload script. */
 export interface MeridianApi {
@@ -109,9 +221,18 @@ export interface WorkerMethods {
   ping: { params: void; result: WorkerHealth }
   test: { params: { config: ConnectionConfig; secrets: ConnectionSecrets }; result: TestResult }
   open: {
-    params: { config: ConnectionConfig; secrets: ConnectionSecrets }
+    params: { config: ConnectionConfig; secrets: ConnectionSecrets; editor?: boolean }
     result: { sessionId: string; serverVersion: string }
   }
+  execute: {
+    params: { sessionId: string; sql: string; binds: BindValue[]; pageSize: number }
+    result: ExecOutcome
+  }
+  fetch: { params: { sessionId: string; cursorId: string; count: number }; result: FetchOutcome }
+  cancel: { params: { sessionId: string }; result: void }
+  autocommit: { params: { sessionId: string; on: boolean }; result: boolean }
+  commit: { params: { sessionId: string }; result: boolean }
+  rollback: { params: { sessionId: string }; result: boolean }
   close: { params: { sessionId: string }; result: void }
   schemas: { params: { sessionId: string }; result: SchemaInfo[] }
   objects: { params: { sessionId: string; schema: string; kind: ObjectKind }; result: SchemaObject[] }

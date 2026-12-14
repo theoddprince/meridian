@@ -1,5 +1,6 @@
 import { app, BrowserWindow, nativeTheme, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
+import { AppStore } from './app-store'
 import { ConnectionStore } from './connection-store'
 import { DbWorker } from './db-worker'
 import { registerIpc } from './ipc'
@@ -56,8 +57,10 @@ void app.whenReady().then(() => {
     encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
     decrypt: (s) => safeStorage.decryptString(Buffer.from(s, 'base64'))
   })
+  const appStore = new AppStore(join(app.getPath('userData'), 'meridian.db'))
+  app.on('will-quit', () => appStore.close())
   worker.start()
-  registerIpc(store, worker)
+  registerIpc(store, worker, appStore)
   buildMenu()
   createWindow()
   app.on('activate', () => {

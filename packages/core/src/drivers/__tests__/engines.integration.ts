@@ -105,11 +105,22 @@ driverSuite('PostgreSQL', async (): Promise<DriverFixture> => {
       trigger: 'trg_customers'
     },
     indexName: 'ix_customers_name',
-    selectOne: 'SELECT 1 AS one'
+    selectOne: 'SELECT 1 AS one',
+    exec: {
+      series: (n) => `SELECT g AS n FROM generate_series(1, ${n}) g`,
+      bind: { sql: 'SELECT $1::text AS v', name: '$1' },
+      table: `${S}.customers`,
+      sleep: 'SELECT pg_sleep(30)',
+      message: `DO $$ BEGIN RAISE NOTICE 'hello'; END $$`,
+      badSql: 'SELECT * FROM missing_table',
+      errorOffset: 14
+    }
   }
 })
 
 // ---------- MySQL / MariaDB ----------
+const DIGITS =
+  '(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)'
 const mysqlEnv = env('MERIDIAN_IT_MYSQL')
 if (mysqlEnv) {
   const S = 'meridian_it'
@@ -139,7 +150,15 @@ if (mysqlEnv) {
       trigger: 'trg_customers'
     },
     indexName: 'ix_customers_name',
-    selectOne: 'SELECT 1 AS one'
+    selectOne: 'SELECT 1 AS one',
+    exec: {
+      series: (n) =>
+        `SELECT n FROM (SELECT a.d * 1000 + b.d * 100 + c.d * 10 + e.d + 1 AS n FROM ${DIGITS} a, ${DIGITS} b, ${DIGITS} c, ${DIGITS} e) s WHERE n <= ${n} ORDER BY n`,
+      bind: { sql: 'SELECT CAST(? AS CHAR) AS v', name: '?1' },
+      table: `${S}.customers`,
+      sleep: 'SELECT SLEEP(30)',
+      badSql: 'SELEC 1'
+    }
   }))
 } else describe.skip('MySQL driver (set MERIDIAN_IT_MYSQL)', () => undefined)
 
@@ -184,7 +203,17 @@ if (mssqlEnv) {
       trigger: 'trg_customers'
     },
     indexName: 'ix_customers_name',
-    selectOne: 'SELECT 1 AS one'
+    selectOne: 'SELECT 1 AS one',
+    exec: {
+      series: (n) =>
+        `SELECT TOP (${n}) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS int) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b`,
+      bind: { sql: 'SELECT CAST(@v AS nvarchar(20)) AS v', name: '@v' },
+      table: `${S}.customers`,
+      sleep: "WAITFOR DELAY '00:00:30'",
+      message: "PRINT 'hello'",
+      twoResults: 'SELECT 1 AS a; SELECT 2 AS b',
+      badSql: 'SELECT * FROM missing_table'
+    }
   }))
 } else describe.skip('SQL Server driver (set MERIDIAN_IT_MSSQL)', () => undefined)
 
@@ -231,6 +260,20 @@ if (oracleEnv) {
       trigger: 'TRG_CUSTOMERS'
     },
     indexName: 'IX_CUSTOMERS_NAME',
-    selectOne: 'SELECT 1 AS one FROM dual'
+    selectOne: 'SELECT 1 AS one FROM dual',
+    exec: {
+      series: (n) => `SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= ${n}`,
+      bind: { sql: 'SELECT :v AS v FROM dual', name: ':v' },
+      table: 'customers',
+      sleep: 'BEGIN DBMS_SESSION.SLEEP(30); END;',
+      message: "BEGIN DBMS_OUTPUT.PUT_LINE('hello'); END;",
+      twoResults: `DECLARE c1 SYS_REFCURSOR; c2 SYS_REFCURSOR;
+BEGIN
+  OPEN c1 FOR SELECT 1 AS a FROM dual; DBMS_SQL.RETURN_RESULT(c1);
+  OPEN c2 FOR SELECT 2 AS b FROM dual; DBMS_SQL.RETURN_RESULT(c2);
+END;`,
+      badSql: 'SELECT * FROM missing_table',
+      errorOffset: 14
+    }
   }))
 } else describe.skip('Oracle driver (set MERIDIAN_IT_ORACLE)', () => undefined)

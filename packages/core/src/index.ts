@@ -170,15 +170,67 @@ export interface ColumnInfo {
   position: number
 }
 
+/** How a column's values are displayed, aligned and written as SQL literals. */
+export type ValueKind = 'number' | 'text' | 'datetime' | 'binary' | 'boolean' | 'json' | 'other'
+
 export interface QueryColumn {
   name: string
+  /** Native type name as reported by the driver, e.g. "NUMBER", "int4", "varchar". */
+  type?: string
+  kind?: ValueKind
 }
+
+/**
+ * A value as it travels to the UI: numbers that fit a double stay numbers, everything else
+ * (big integers, decimals, dates, binary as 0x…, JSON) becomes text the engine would show.
+ */
+export type Cell = string | number | boolean | null
 
 export interface QueryResult {
   columns: QueryColumn[]
   rows: unknown[][]
   rowsAffected?: number
   elapsedMs: number
+}
+
+/** A bind variable value. `name` is the placeholder as written (":id", "$1", "@id") or "?n" for anonymous ones. */
+export interface BindValue {
+  name: string
+  value: string | number | null
+}
+
+/** One page of a result set. */
+export interface ResultPage {
+  rows: Cell[][]
+  /** No more rows to fetch. */
+  done: boolean
+}
+
+/** One result of a statement: a set of rows, or a count of affected rows. */
+export interface StatementResult {
+  /** Set for row results; use it to fetch further pages. */
+  cursorId?: string
+  columns?: QueryColumn[]
+  page?: ResultPage
+  rowsAffected?: number
+}
+
+export interface ExecuteResponse {
+  results: StatementResult[]
+  /** DBMS_OUTPUT, RAISE NOTICE, PRINT and similar server messages. */
+  messages: string[]
+  elapsedMs: number
+  transactionOpen: boolean
+}
+
+/** A database error with the position the server reported, when it did. */
+export interface ExecError {
+  message: string
+  /** 0-based character offset into the statement text. */
+  offset?: number
+  /** 1-based line within the statement text. */
+  line?: number
+  code?: string
 }
 
 export interface TestResult {

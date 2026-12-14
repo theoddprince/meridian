@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Eye, EyeOff, Plug, Plus, RefreshCw, Search, Unplug, X } from 'lucide-react'
+import { Eye, EyeOff, FileCode2, FolderOpen, Plug, Plus, RefreshCw, Search, Unplug, X } from 'lucide-react'
 import type { AppInfo, WorkerHealth } from '@meridian/ipc-contract'
 import { ENGINE_IDS, ENGINES, ENVIRONMENTS } from '@meridian/core'
 import { call, message, on } from './api'
@@ -7,8 +7,14 @@ import { ConnectionTree } from './components/ConnectionTree'
 import { Dialogs } from './components/Dialogs'
 import { EngineBadge } from './components/icons'
 import { ObjectView } from './components/ObjectView'
+import { useEditors } from './editor/editors'
+import { registerSqlLanguageServices } from './editor/language'
+import { SqlEditor } from './editor/SqlEditor'
 import { Logo } from './Logo'
 import { useStore } from './store'
+
+/** Set once the user has confirmed closing despite uncommitted work, so the next close goes through. */
+let allowClose = false
 
 const SEP = '\u0001'
 
@@ -16,7 +22,7 @@ const SEP = '\u0001'
 function useActiveConnectionId(): string | undefined {
   return useStore((s) => {
     const tab = s.tabs.find((t) => t.id === s.activeTab)
-    if (tab?.kind === 'object') return tab.connectionId
+    if (tab && tab.kind !== 'welcome') return tab.connectionId
     const parts = s.selectedId?.split(SEP)
     return parts && parts[0] !== 'g' ? parts[1] : undefined
   })
@@ -30,6 +36,12 @@ export function App(): React.JSX.Element {
 
   const st = useStore()
   const activeConnectionId = useActiveConnectionId()
+  const selectedConnectionId = useStore((s) => {
+    const parts = s.selectedId?.split(SEP)
+    return parts && parts[0] !== 'g' ? parts[1] : undefined
+  })
+  // New editors open on the connection picked in the tree, else on the active tab's connection.
+  const editorTarget = st.connections.find((c) => c.id === (selectedConnectionId ?? activeConnectionId))
   const active = st.connections.find((c) => c.id === activeConnectionId)
   const activeSession = active ? st.sessions[active.id] : undefined
   const filterRef = useRef<HTMLInputElement>(null)
@@ -50,8 +62,58 @@ export function App(): React.JSX.Element {
     }
     ping()
     const t = setInterval(ping, 5000)
+    registerSqlLanguageServices()
     const offMenu = on('menu:new-connection', () => useStore.getState().openDialog({ kind: 'connection' }))
     const offReset = on('sessions:reset', (reason) => useStore.getState().resetSessions(reason))
+    const activeConnection = (): string | undefined => {
+      const s = useStore.getState()
+      const parts = s.selectedId?.split(SEP)
+      if (parts && parts[0] !== 'g' && parts[1]) return parts[1]
+      const tab = s.tabs.find((t) => t.id === s.activeTab)
+      return tab && tab.kind !== 'welcome' ? tab.connectionId : undefined
+    }
+    const activeEditor = (): string | undefined => {
+      const s = useStore.getState()
+      return s.tabs.find((t) => t.id === s.activeTab && t.kind === 'sql')?.id
+    }
+    const offEditor = on('menu:new-editor', () => {
+      const id = activeConnection()
+      if (id) useStore.getState().openEditor(id)
+      else useStore.getState().notify('info', 'Select a connection to open a SQL editor on.')
+    })
+    const offOpen = on('menu:open-file', () => {
+      const id = activeConnection()
+      if (id && useStore.getState().sessions[id]) void useEditors.getState().openFile(id)
+      else
+        useStore
+          .getState()
+          .notify('info', 'Connect to a database first; the file opens in an editor on that connection.')
+    })
+    const offSave = on('menu:save-file', () => {
+      const id = activeEditor()
+      if (id) void useEditors.getState().save(id)
+    })
+    const offSaveAs = on('menu:save-file-as', () => {
+      const id = activeEditor()
+      if (id) void useEditors.getState().save(id, true)
+    })
+    // Closing the window with uncommitted transactions or unsaved scripts asks first.
+    const onBeforeUnload = (e: BeforeUnloadEvent): void => {
+      if (allowClose) return
+      const editors = Object.values(useEditors.getState().editors)
+      if (!editors.some((x) => x.txOpen || x.dirty)) return
+      e.preventDefault()
+      e.returnValue = false
+      void useEditors
+        .getState()
+        .requestClose(editors.map((x) => x.id))
+        .then((ok) => {
+          if (!ok) return
+          allowClose = true
+          window.close()
+        })
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
     const onKey = (e: KeyboardEvent): void => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
@@ -63,7 +125,12 @@ export function App(): React.JSX.Element {
       clearInterval(t)
       offMenu()
       offReset()
+      offEditor()
+      offOpen()
+      offSave()
+      offSaveAs()
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('beforeunload', onBeforeUnload)
     }
   }, [])
 
@@ -121,11 +188,27 @@ export function App(): React.JSX.Element {
             </button>
           )}
           <span className="toolbar-sep" />
-          {['SQL Editor', 'Run', 'Explain Plan', 'Commit', 'Rollback'].map((t) => (
-            <button key={t} disabled title={`${t} (coming in M2)`}>
-              {t}
-            </button>
-          ))}
+          <button
+            disabled={!editorTarget || st.connecting[editorTarget.id]}
+            onClick={() => editorTarget && st.openEditor(editorTarget.id)}
+            title={editorTarget ? `New SQL editor on ${editorTarget.name} (Ctrl+N)` : 'Select a connection'}
+          >
+            <FileCode2 size={14} /> SQL Editor
+          </button>
+          <button
+            disabled={!editorTarget || !st.sessions[editorTarget.id]}
+            onClick={() => editorTarget && void useEditors.getState().openFile(editorTarget.id)}
+            title={
+              editorTarget && st.sessions[editorTarget.id]
+                ? `Open a SQL file on ${editorTarget.name} (Ctrl+O)`
+                : 'Connect first'
+            }
+          >
+            <FolderOpen size={14} /> Open
+          </button>
+          <button disabled title="Explain Plan (coming in M4)">
+            Explain Plan
+          </button>
         </nav>
       </header>
 
@@ -183,9 +266,16 @@ export function App(): React.JSX.Element {
               className={`tab ${t.id === st.activeTab ? 'active' : ''}`}
               onClick={() => st.setActiveTab(t.id)}
               onMouseDown={(e) => e.button === 1 && st.closeTab(t.id)}
-              title={t.kind === 'object' ? `${t.object.schema}.${t.object.name}` : undefined}
+              title={
+                t.kind === 'object'
+                  ? `${t.object.schema}.${t.object.name}`
+                  : t.kind === 'sql'
+                    ? editorTitle(t.id)
+                    : undefined
+              }
             >
-              {t.kind === 'welcome' ? 'Welcome' : t.object.name}
+              {t.kind === 'sql' && <TabEnv connectionId={t.connectionId} />}
+              {t.kind === 'welcome' ? 'Welcome' : t.kind === 'object' ? t.object.name : <EditorTabLabel id={t.id} />}
               {t.kind !== 'welcome' && (
                 <button
                   className="tab-close"
@@ -202,7 +292,9 @@ export function App(): React.JSX.Element {
           ))}
         </div>
         <div className="tab-body">
-          {activeTab?.kind === 'object' ? (
+          {activeTab?.kind === 'sql' ? (
+            <SqlEditor key={activeTab.id} tabId={activeTab.id} />
+          ) : activeTab?.kind === 'object' ? (
             <ObjectView key={activeTab.id} connectionId={activeTab.connectionId} object={activeTab.object} />
           ) : (
             <section className="welcome">
@@ -252,4 +344,29 @@ export function App(): React.JSX.Element {
       <Dialogs />
     </div>
   )
+}
+
+function editorTitle(id: string): string | undefined {
+  const e = useEditors.getState().editors[id]
+  return e?.filePath ?? e?.title
+}
+
+function EditorTabLabel({ id }: { id: string }): React.JSX.Element {
+  const title = useEditors((s) => s.editors[id]?.title ?? 'SQL')
+  const dirty = useEditors((s) => s.editors[id]?.dirty ?? false)
+  const tx = useEditors((s) => s.editors[id]?.txOpen ?? false)
+  const running = useEditors((s) => s.editors[id]?.running ?? false)
+  return (
+    <>
+      {title}
+      {dirty && <span className="dirty-dot" aria-label="unsaved" />}
+      {tx && <span className="tx-dot" title="Uncommitted transaction" aria-label="uncommitted transaction" />}
+      {running && <span className="spin-dot" aria-label="running" />}
+    </>
+  )
+}
+
+function TabEnv({ connectionId }: { connectionId: string }): React.JSX.Element | null {
+  const env = useStore((s) => s.connections.find((c) => c.id === connectionId)?.environment)
+  return env ? <span className="tab-env" style={{ background: ENVIRONMENTS[env].color }} /> : null
 }

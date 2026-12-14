@@ -14,7 +14,7 @@ import {
 } from '@meridian/core'
 import type { SecretChanges } from '@meridian/ipc-contract'
 import { call, message } from '../api'
-import { useStore } from '../store'
+import { key, useStore } from '../store'
 import { Field, Modal } from './Modal'
 
 type TabId = 'general' | 'ssl' | 'ssh'
@@ -124,6 +124,8 @@ export function ConnectionDialog({ editing }: { editing?: ConnectionSummary }): 
     try {
       const saved = await call('connections:save', finalConfig(), secretChanges)
       await loadConnections()
+      // Select the saved connection so the toolbar (Connect, SQL Editor) acts on it.
+      useStore.getState().select(key('c', saved.id))
       closeDialog()
       if (andConnect) {
         // Passwords that were not saved are passed straight through for this session.

@@ -55,7 +55,7 @@ The local toolchain is already present: Node 24, npm 11 and git.
 - Driver adapters for all five engines.
 - Schema tree: lazy-loaded schemas, tables, views, indexes, sequences, procedures/functions/packages and triggers, with filtering and search.
 
-**M2: SQL Editor & Results (week 6–9)**
+**M2: SQL Editor & Results (week 6–9)** ✅ Done. Execution checks run against every engine in the CI `integration` job; SQLite and PostgreSQL also run locally, and the editor has its own end-to-end suite.
 - Multi-tab Monaco editor:
   - run statement at the cursor, run script, cancel
   - bind variables

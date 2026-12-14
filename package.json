@@ -26,6 +26,7 @@
     "@types/node": "^26.6.12",
     "@types/oracledb": "^26.0.1",
     "@types/pg": "^8.23.1",
+    "@types/pg-cursor": "^2.7.2",
     "@types/ssh2": "^1.15.6",
     "embedded-postgres": "^18.7.0-beta.19",
     "eslint": "^10.17.0",

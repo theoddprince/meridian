@@ -1,11 +1,11 @@
 # Testing Meridian SQL
 
-| Command                             | What it covers                                                                                                                                                                     | Needs            |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `npm test`                          | Unit tests: connection store (encryption, secret handling), tree model, Oracle connect strings, the full SQLite driver                                                             | nothing          |
-| `npm run test:integration`          | The shared driver suite against real servers. PostgreSQL always runs (an embedded server is started automatically). MySQL, SQL Server and Oracle run when their variables are set. | optional: Docker |
-| `npm run build && npm run test:e2e` | Drives the real Electron app with Playwright: create, test and save connections, browse the tree, filter, restart (saved password still works), wrong-password errors, delete      | nothing          |
-| `npm run smoke -- shot.png`         | Launches the built app, waits for the DB worker, saves a screenshot                                                                                                                | nothing          |
+| Command                             | What it covers                                                                                                                                                                                                                         | Needs            |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `npm test`                          | Unit tests: connection store (encryption, secret handling), tree model, Oracle connect strings, the full SQLite driver, statement splitting, bind detection, completion context, export formats                                        | nothing          |
+| `npm run test:integration`          | The shared driver suite against real servers. PostgreSQL always runs (an embedded server is started automatically). MySQL, SQL Server and Oracle run when their variables are set.                                                     | optional: Docker |
+| `npm run build && npm run test:e2e` | Drives the real Electron app with Playwright: connections and the tree, plus the SQL editor (paging, sort, filter, copy, binds, script errors, completion, transactions, formatting, history, PostgreSQL notices, cancel, close guard) | nothing          |
+| `npm run smoke -- shot.png`         | Launches the built app, waits for the DB worker, saves a screenshot                                                                                                                                                                    | nothing          |
 
 ## Running every engine locally
 
@@ -29,4 +29,7 @@ CI runs the same suite against all four servers in the `integration` job (`.gith
 
 Every engine runs the same suite (`packages/core/src/drivers/__tests__/driver-suite.ts`). Each engine supplies a
 fixture that creates the same objects (table with a primary key, view, index, sequence, function, procedure,
-trigger). A new check added to the suite therefore runs against every engine.
+trigger), plus an `exec` fixture with statements in its own dialect (a number series, a bind, a sleep to cancel,
+a statement that prints a message). The execution checks cover paging, abandoning a half-read result, binds,
+rows affected, commit and rollback, error positions, server messages, multiple result sets and cancel.
+A new check added to the suite therefore runs against every engine.

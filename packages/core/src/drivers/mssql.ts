@@ -1,6 +1,34 @@
 import sql from 'mssql'
-import type { ColumnInfo, ObjectKind, QueryResult, SchemaInfo, SchemaObject } from '../index'
-import { bool, optStr, str, unsupportedKind, type DbSession, type Row, type SessionFactory } from './types'
+import type { BindValue, ColumnInfo, ObjectKind, QueryColumn, QueryResult, SchemaInfo, SchemaObject } from '../index'
+import {
+  bool,
+  DbError,
+  errorMessage,
+  kindOfType,
+  optStr,
+  str,
+  StreamExecution,
+  toCell,
+  unsupportedKind,
+  type DbSession,
+  type Execution,
+  type Row,
+  type SessionFactory
+} from './types'
+
+interface MssqlColumn {
+  name: string
+  type?: { declaration?: string }
+}
+
+/** SQL Server reports the line within the batch. */
+function mssqlError(e: unknown): unknown {
+  const line = (e as { lineNumber?: number }).lineNumber
+  const number = (e as { number?: number }).number
+  const msg = errorMessage(e)
+  if (typeof line !== 'number' || line < 1) return e
+  return new DbError({ message: msg, line, code: number ? String(number) : undefined })
+}
 
 const OBJECT_TYPES: Partial<Record<ObjectKind, string[]>> = {
   table: ['U'],
@@ -12,7 +40,107 @@ const OBJECT_TYPES: Partial<Record<ObjectKind, string[]>> = {
 
 class MssqlSession implements DbSession {
   readonly engine = 'mssql' as const
+  private exec: StreamExecution | null = null
+  private current: sql.Request | null = null
+  private finished: Promise<void> = Promise.resolve()
+  private messages: string[] = []
+  private inTransaction = false
+
   constructor(private readonly pool: sql.ConnectionPool) {}
+
+  async execute(text: string, binds: BindValue[]): Promise<Execution> {
+    await this.closeOpen()
+    const req = this.pool.request()
+    req.stream = true
+    req.arrayRowMode = true
+    for (const b of binds) req.input(b.name.slice(1), b.value)
+    let resolveFinished: () => void = () => undefined
+    this.finished = new Promise((r) => (resolveFinished = r))
+    const exec = new StreamExecution({
+      pause: () => req.pause(),
+      resume: () => req.resume(),
+      abort: async () => {
+        req.resume()
+        req.cancel()
+        await this.finished
+      }
+    })
+    this.exec = exec
+    this.current = req
+    // SQL Server also reports a row count after each SELECT; that count is not an "affected rows" result.
+    let afterRowset = false
+    req.on('recordset', (cols: MssqlColumn[]) => {
+      afterRowset = true
+      const columns = cols.map((c): QueryColumn => {
+        const type = c.type?.declaration
+        return { name: c.name, type, kind: kindOfType(type) }
+      })
+      exec.push({ type: 'columns', columns })
+    })
+    req.on('row', (row: unknown[]) => exec.push({ type: 'row', row: row.map(toCell) }))
+    req.on('rowsaffected', (n: number) => {
+      if (afterRowset) afterRowset = false
+      else exec.push({ type: 'count', rowsAffected: n })
+    })
+    req.on('info', (info: { message: string }) => this.messages.push(info.message))
+    req.on('error', (err: unknown) => exec.push({ type: 'error', error: mssqlError(err) }))
+    req.on('done', () => {
+      exec.push({ type: 'end' })
+      resolveFinished()
+    })
+    void req.query(text).catch((err: unknown) => {
+      exec.push({ type: 'error', error: mssqlError(err) })
+      resolveFinished()
+    })
+    return exec
+  }
+
+  private async closeOpen(): Promise<void> {
+    const exec = this.exec
+    this.exec = null
+    this.current = null
+    if (exec) await exec.close()
+    await this.finished
+    if (exec) await this.refreshTransaction()
+  }
+
+  private async refreshTransaction(): Promise<void> {
+    const r = await this.all('SELECT @@TRANCOUNT AS n').catch(() => null)
+    if (r) this.inTransaction = Number(r[0]?.['n']) > 0
+  }
+
+  async cancel(): Promise<void> {
+    this.current?.cancel()
+  }
+
+  async setAutoCommit(on: boolean): Promise<void> {
+    await this.closeOpen()
+    await this.all(`SET IMPLICIT_TRANSACTIONS ${on ? 'OFF' : 'ON'}`)
+  }
+
+  async commit(): Promise<void> {
+    await this.closeOpen()
+    await this.all('IF @@TRANCOUNT > 0 COMMIT TRANSACTION')
+    await this.refreshTransaction()
+  }
+
+  async rollback(): Promise<void> {
+    await this.closeOpen()
+    await this.all('IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION')
+    await this.refreshTransaction()
+  }
+
+  /** Answers from the last check while a result is still streaming, since the one connection is busy. */
+  async transactionOpen(): Promise<boolean> {
+    if (!this.exec || this.exec.finished) await this.refreshTransaction()
+    return this.inTransaction
+  }
+
+  async takeMessages(): Promise<string[]> {
+    const m = this.messages
+    this.messages = []
+    return m
+  }
 
   /** Runs a statement with positional params bound as @p1, @p2, ... */
   private request(params: unknown[]): sql.Request {
@@ -144,6 +272,7 @@ class MssqlSession implements DbSession {
   }
 
   async close(): Promise<void> {
+    await this.closeOpen().catch(() => undefined)
     await this.pool.close()
   }
 }
@@ -160,7 +289,8 @@ export const openMssql: SessionFactory = async (config, secrets) => {
     password: secrets.password,
     connectionTimeout: 15_000,
     requestTimeout: 0,
-    pool: { min: 0, max: 4 },
+    // One connection per session, kept open: session settings and open transactions live on it.
+    pool: { min: 1, max: 1, idleTimeoutMillis: 2_147_483_647 },
     options: {
       appName: 'Meridian SQL',
       instanceName,
