@@ -146,6 +146,12 @@ export interface InvokeChannels {
   'snippets:save': { args: [snippet: Omit<Snippet, 'id'> & { id?: number }]; result: Snippet }
   'snippets:delete': { args: [id: number]; result: void }
 
+  /**
+   * Reply to 'app:close-requested'. "pending" means the renderer is asking the user (uncommitted work,
+   * unsaved text); "close" and "cancel" are the final answer.
+   */
+  'app:close-reply': { args: [decision: 'pending' | 'close' | 'cancel']; result: void }
+
   'file:open': { args: []; result: OpenedFile | null }
   /** Writes to `path`, or asks for a path when it is null. Returns the path written, or null if cancelled. */
   'file:save': { args: [path: string | null, content: string, suggestedName?: string]; result: string | null }
@@ -180,6 +186,7 @@ export const INVOKE_CHANNELS = [
   'snippets:list',
   'snippets:save',
   'snippets:delete',
+  'app:close-reply',
   'file:open',
   'file:save',
   'meta:schemas',
@@ -194,6 +201,8 @@ export interface EventChannels {
   'menu:open-file': []
   'menu:save-file': []
   'menu:save-file-as': []
+  /** The user asked to close the window; reply with 'app:close-reply'. */
+  'app:close-requested': []
   /** The DB worker restarted; every open session is gone. */
   'sessions:reset': [reason: string]
 }
@@ -206,6 +215,7 @@ export const EVENT_CHANNELS = [
   'menu:open-file',
   'menu:save-file',
   'menu:save-file-as',
+  'app:close-requested',
   'sessions:reset'
 ] as const satisfies readonly EventChannel[]
 

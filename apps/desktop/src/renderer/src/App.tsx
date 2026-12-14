@@ -13,9 +13,6 @@ import { SqlEditor } from './editor/SqlEditor'
 import { Logo } from './Logo'
 import { useStore } from './store'
 
-/** Set once the user has confirmed closing despite uncommitted work, so the next close goes through. */
-let allowClose = false
-
 const SEP = '\u0001'
 
 /** Connection the user is currently working with: the active tab's, else the selected tree node's. */
@@ -97,23 +94,21 @@ export function App(): React.JSX.Element {
       const id = activeEditor()
       if (id) void useEditors.getState().save(id, true)
     })
-    // Closing the window with uncommitted transactions or unsaved scripts asks first.
-    const onBeforeUnload = (e: BeforeUnloadEvent): void => {
-      if (allowClose) return
-      const editors = Object.values(useEditors.getState().editors)
-      if (!editors.some((x) => x.txOpen || x.dirty)) return
-      e.preventDefault()
-      e.returnValue = false
-      void useEditors
-        .getState()
-        .requestClose(editors.map((x) => x.id))
-        .then((ok) => {
-          if (!ok) return
-          allowClose = true
-          window.close()
-        })
-    }
-    window.addEventListener('beforeunload', onBeforeUnload)
+    // Closing the window with uncommitted transactions or unsaved scripts asks first. The main process
+    // closes the window anyway if this renderer does not answer, so an error here can never trap the user.
+    const offClose = on('app:close-requested', () => {
+      void (async () => {
+        try {
+          const editors = Object.values(useEditors.getState().editors)
+          if (!editors.some((x) => x.txOpen || x.dirty)) return void (await call('app:close-reply', 'close'))
+          await call('app:close-reply', 'pending')
+          const ok = await useEditors.getState().requestClose(editors.map((x) => x.id))
+          await call('app:close-reply', ok ? 'close' : 'cancel')
+        } catch {
+          await call('app:close-reply', 'close').catch(() => undefined)
+        }
+      })()
+    })
     const onKey = (e: KeyboardEvent): void => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
@@ -130,7 +125,7 @@ export function App(): React.JSX.Element {
       offSave()
       offSaveAs()
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('beforeunload', onBeforeUnload)
+      offClose()
     }
   }, [])
 

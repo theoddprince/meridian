@@ -1286,3 +1286,25 @@ input.invalid {
   min-height: 280px;
   user-select: text;
 }
+
+/* ---------- Render error fallback ---------- */
+.crash {
+  max-width: 640px;
+  margin: 12vh auto;
+  padding: 0 24px;
+  user-select: text;
+}
+.crash pre {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.crash-actions {
+  display: flex;
+  gap: 8px;
+  margin: 16px 0;
+}

@@ -572,10 +572,27 @@ export const useEditors = create<EditorsState>()((set, get) => {
           choices
         )
         if (!choice) return false
-        for (const e of withTx) {
-          if (choice === 'commit') await get().commit(e.id)
-          else await get().rollback(e.id)
-          if (get().editors[e.id]?.txOpen) return false
+        // Closing a session rolls back what it has not committed, on every engine, so "rollback" never
+        // has to succeed for the editor to close. A failed commit is the one case worth asking about.
+        if (choice === 'commit') {
+          const failed: string[] = []
+          for (const e of withTx) {
+            await get().commit(e.id)
+            if (get().editors[e.id]?.txOpen) failed.push(e.title)
+          }
+          if (failed.length) {
+            const again = await choose(
+              'Commit failed',
+              `Could not commit in ${failed.join(', ')} (see Messages). Closing now rolls those changes back.`,
+              [{ label: 'Close and roll back', value: 'close', style: 'danger' }]
+            )
+            if (!again) return false
+          }
+        } else {
+          for (const e of withTx)
+            await get()
+              .rollback(e.id)
+              .catch(() => undefined)
         }
       }
       for (const e of eds) {

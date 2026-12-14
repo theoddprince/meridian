@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import EmbeddedPostgres from 'embedded-postgres'
+import type { ChildProcess } from 'node:child_process'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -26,6 +27,8 @@ const MOD = process.platform === 'darwin' ? 'Meta' : 'Control'
 let pgServer: EmbeddedPostgres
 let app: ElectronApplication
 let page: Page
+/** Kept so cleanup can always stop the app, even if Playwright has lost it. */
+let appProcess: ChildProcess | undefined
 
 const row = (label: string): ReturnType<Page['locator']> => page.locator(`.tree-row[data-label="${label}"]`)
 const editor = (): ReturnType<Page['locator']> => page.locator('.sql-editor .monaco-editor').first()
@@ -86,6 +89,7 @@ beforeAll(async () => {
     args: [appDir],
     env: { ...process.env, MERIDIAN_USER_DATA: userData }
   })
+  appProcess = app.process()
   page = await app.firstWindow()
   await page.locator('.statusbar .dot.ok').waitFor({ timeout: 20_000 })
 }, 180_000)
@@ -93,8 +97,16 @@ beforeAll(async () => {
 afterAll(async () => {
   // Editors hold unsaved text, so a normal close would stop at the "unsaved changes" prompt.
   await app?.evaluate(({ app: a }) => a.exit(0)).catch(() => undefined)
+  if (appProcess && appProcess.exitCode === null) {
+    const p = appProcess
+    await new Promise<void>((r) => {
+      const t = setTimeout(() => (p.kill(), r()), 5000)
+      p.once('exit', () => (clearTimeout(t), r()))
+    })
+  }
   await pgServer?.stop().catch(() => undefined)
-  rmSync(work, { recursive: true, force: true })
+  // Windows releases the app's files a moment after it exits.
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 })
 
 describe('SQL editor', () => {
