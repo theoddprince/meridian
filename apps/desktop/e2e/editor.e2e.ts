@@ -8,10 +8,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import EmbeddedPostgres from 'embedded-postgres'
+import type EmbeddedPostgres from 'embedded-postgres'
 import type { ChildProcess } from 'node:child_process'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { startPg, stopPg } from './pg'
 
 const appDir = resolve(__dirname, '..')
 const electronPath = createRequire(import.meta.url)('electron') as unknown as string
@@ -69,16 +70,7 @@ beforeAll(async () => {
   `)
   db.close()
 
-  pgServer = new EmbeddedPostgres({
-    databaseDir: join(work, 'pg'),
-    user: 'postgres',
-    password: PG_PASSWORD,
-    port: PG_PORT,
-    persistent: false,
-    onLog: () => undefined
-  })
-  await pgServer.initialise()
-  await pgServer.start()
+  pgServer = await startPg(join(work, 'pg'), PG_PORT, PG_PASSWORD)
   const client = pgServer.getPgClient()
   await client.connect()
   await client.query('CREATE TABLE public.events (id serial PRIMARY KEY, label text NOT NULL)')
@@ -104,7 +96,7 @@ afterAll(async () => {
       p.once('exit', () => (clearTimeout(t), r()))
     })
   }
-  await pgServer?.stop().catch(() => undefined)
+  await stopPg(pgServer)
   // Windows releases the app's files a moment after it exits.
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 })

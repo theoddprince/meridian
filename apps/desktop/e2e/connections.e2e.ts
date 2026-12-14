@@ -8,9 +8,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import EmbeddedPostgres from 'embedded-postgres'
+import type EmbeddedPostgres from 'embedded-postgres'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { startPg, stopPg } from './pg'
 
 const appDir = resolve(__dirname, '..')
 const electronPath = createRequire(import.meta.url)('electron') as unknown as string
@@ -52,16 +53,7 @@ beforeAll(async () => {
   `)
   db.close()
 
-  pgServer = new EmbeddedPostgres({
-    databaseDir: join(work, 'pg'),
-    user: 'postgres',
-    password: PG_PASSWORD,
-    port: PG_PORT,
-    persistent: false,
-    onLog: () => undefined
-  })
-  await pgServer.initialise()
-  await pgServer.start()
+  pgServer = await startPg(join(work, 'pg'), PG_PORT, PG_PASSWORD)
   const client = pgServer.getPgClient()
   await client.connect()
   await client.query(`CREATE SCHEMA sales;
@@ -74,7 +66,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.close().catch(() => undefined)
-  await pgServer?.stop().catch(() => undefined)
+  await stopPg(pgServer)
   rmSync(work, { recursive: true, force: true })
 })
 

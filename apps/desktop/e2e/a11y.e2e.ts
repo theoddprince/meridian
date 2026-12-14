@@ -174,12 +174,13 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('menuitem')
     const first = await items.first().textContent()
     await page.keyboard.press('ArrowDown')
-    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe(await items.nth(1).textContent())
+    const second = await items.nth(1).textContent()
+    await expect.poll(() => page.evaluate(() => document.activeElement?.textContent)).toBe(second)
     await page.keyboard.press('ArrowUp')
-    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe(first)
+    await expect.poll(() => page.evaluate(() => document.activeElement?.textContent)).toBe(first)
     await page.keyboard.press('Escape')
     await expect.poll(() => page.getByRole('menu').count()).toBe(0)
-    expect(await page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('tree')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('tree')
 
     // Tabs: arrows switch, Delete closes.
     const selected = page.locator('[role=tab][aria-selected=true]').first()
@@ -188,7 +189,7 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
     const count = await page.locator('.tabs [role=tab]').count()
     await page.keyboard.press('ArrowLeft')
     await expect.poll(() => page.locator('.tabs [role=tab][aria-selected=true]').textContent()).not.toBe(before)
-    expect(await page.evaluate(() => document.activeElement?.getAttribute('aria-selected'))).toBe('true')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-selected'))).toBe('true')
     // Delete on a tab with nothing unsaved closes it (an unsaved editor would ask first).
     await page.locator('.tabs [role=tab]', { hasText: 'Compare' }).first().focus()
     await page.keyboard.press('Delete')
