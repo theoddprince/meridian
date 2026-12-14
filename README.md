@@ -4,7 +4,7 @@ A professional, cross-platform database development and administration IDE for *
 
 **Supported engines:** Oracle · PostgreSQL · SQL Server · MySQL / MariaDB · SQLite
 
-> Status: **M4 done (Performance & DBA Tools)**. Next: M5 (Productivity Power Features). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
+> Status: **M5 done (Productivity Power Features)**. Next: M6 (Commercial Readiness). See [docs/ROADMAP.md](docs/ROADMAP.md) for the full milestone plan.
 
 ## Architecture
 
@@ -72,6 +72,39 @@ exactly.
   - **Top SQL**: statements by total time (PostgreSQL needs the `pg_stat_statements` extension; Oracle
     needs access to the V$ views).
 
+## Productivity tools
+
+Right-click a schema for **Query Builder**, **ER Diagram**, **Compare Schema…** and **Import Data…**; right-click a
+table or view for **Export Data…**; query results have an **Export…** button; the File menu has Import Data and
+Compare Schemas.
+
+- **Export** writes CSV, Excel (.xlsx), JSON or SQL INSERT statements, streaming page by page with progress and
+  Cancel. A result grid's export runs the statement again on its own session, so every row is written.
+- **Import** reads CSV (separator detected), Excel (first sheet) or JSON into a new table (types inferred from
+  the data, editable) or an existing one (columns matched by name, editable). It runs in one transaction: a
+  failing row reports its line and nothing is imported.
+- **Schema compare** shows what the target lacks, has extra or has differently (tables down to columns,
+  constraints and indexes; views, routines, packages, triggers and sequences by definition), with a line diff.
+  **Generate sync script** opens the script in a SQL editor on the target to review and run; dropping objects
+  is opt-in. **Compare data** matches a table's rows on the primary key and generates INSERT / UPDATE / DELETE.
+- **ER diagram** lays out a schema's tables with their foreign keys; drag, pan, zoom, and export SVG or PNG.
+- **Query builder** joins tables through their foreign keys, with columns, aggregates, filters, sorting and a
+  limit, and shows the SQL for the connection's dialect as you build.
+
+## Licensing, updates and crash reports
+
+- **Licensing** (Help → License): a 14-day trial, then a license key activated through Keygen. Activation
+  registers an anonymous hash of the computer and checks out a signed certificate that keeps the app working
+  offline for 14 days; it renews at each start. When the trial or license ends, only connecting to databases
+  is paused. Builds made without a Keygen account have licensing off.
+- **Updates** come from GitHub Releases: checked at start-up and every six hours (can be turned off in
+  Settings), downloaded in the background, installed on quit or with **Restart to update**.
+- **Crash reports** (Sentry) are off unless the user turns them on in Settings. Reports carry the error and
+  versions only: no breadcrumbs, queries, data, connection details, file paths or user names.
+- **Help → About** has the EULA, the privacy notice and the third-party notices (generated at build time).
+
+User documentation: [docs/guide](docs/guide/README.md). Releasing and signing: [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Development
 
 Requires Node 24+.
@@ -84,10 +117,12 @@ npm run build        # production bundle into apps/desktop/out
 npm run smoke -- shot.png   # launch built app, verify DB worker, save screenshot
 npm run test:integration   # drivers against real servers (see docs/TESTING.md)
 npm run test:e2e     # drive the built app with Playwright
-npm run dist         # unsigned installer (NSIS on Windows, universal DMG on macOS)
+npm run dist         # installer (NSIS on Windows, universal DMG + ZIP on macOS); signed when credentials are set
 ```
 
-CI (`.github/workflows/ci.yml`) runs lint, typecheck, tests, build, the smoke test and packaging on `windows-latest` and `macos-latest`.
+CI (`.github/workflows/ci.yml`) runs lint, typecheck, tests, build, the smoke test, end-to-end tests and unsigned
+packaging on `windows-latest` and `macos-latest`. Pushing a `v*` tag runs `.github/workflows/release.yml`, which
+builds, signs and uploads to a draft GitHub release (see [docs/RELEASING.md](docs/RELEASING.md)).
 
 ## License
 

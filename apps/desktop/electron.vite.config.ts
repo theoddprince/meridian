@@ -4,6 +4,8 @@ import react from '@vitejs/plugin-react'
 
 // Workspace packages ship TypeScript source, so they are bundled instead of externalized.
 const workspace = ['@meridian/core', '@meridian/ipc-contract', '@meridian/sql-tools']
+// Only "dependencies" stay external (installed in the app's node_modules). devDependencies used at runtime,
+// such as @sentry/electron, are bundled, so the installer carries only the code used.
 
 export default defineConfig({
   main: {

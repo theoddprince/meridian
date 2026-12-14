@@ -1,0 +1,32 @@
+MERIDIAN SQL PRIVACY NOTICE
+
+Meridian SQL runs on your computer and connects directly to the databases you set up. This notice lists
+everything the app sends over the internet other than your own database connections.
+
+YOUR DATABASES
+   Queries, results, connection details and passwords stay between your computer and your database
+   servers. Passwords you save are encrypted by your operating system's keychain where available.
+   Query history and snippets are stored only on your computer.
+
+UPDATE CHECKS (can be turned off in Settings)
+   The app asks the release server (GitHub Releases) whether a newer version exists and downloads it.
+   This request carries your IP address and the app's version, like any web request.
+
+LICENSE ACTIVATION AND CHECKS (licensed builds only)
+   When you activate a license and periodically afterwards, the app sends the licensing service
+   (Keygen, keygen.sh): your license key; an anonymous identifier of your computer (a one-way hash
+   that cannot be turned back into a hardware or user id); and your computer's operating
+   system and processor type. Nothing else; not your computer's or user's name.
+
+CRASH AND ERROR REPORTS (off unless you turn them on in Settings)
+   When on, an unexpected error or crash sends the crash-reporting service (Sentry, sentry.io):
+   the error message and stack trace with your home folder and user name removed and values that look
+   like passwords or keys blanked out; the app version; and the operating system, processor and
+   memory. Reports contain no queries, database contents, connection details, file contents or
+   activity history (no "breadcrumbs").
+
+WHAT IS NEVER SENT
+   No analytics, usage tracking or advertising identifiers.
+
+CHANGES
+   Changes to this notice ship with app updates and are listed in the release notes.

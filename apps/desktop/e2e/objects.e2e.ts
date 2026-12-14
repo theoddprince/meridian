@@ -282,9 +282,10 @@ describe('data editing on SQLite', () => {
   it('asks before closing a tab with unsaved edits', async () => {
     await page.getByRole('tab', { name: /customers/ }).click()
     await editCell(cell('Ada', 1), 'Changed')
+    // The close button sits next to the tab element, not inside it.
     await page
-      .getByRole('tab', { name: /customers/ })
-      .getByLabel('Close tab')
+      .locator('.tab', { has: page.getByRole('tab', { name: /customers/ }) })
+      .locator('.tab-close')
       .click()
     const dialog = page.getByRole('dialog', { name: 'Unsaved changes' })
     await dialog.getByRole('button', { name: 'Cancel' }).click()

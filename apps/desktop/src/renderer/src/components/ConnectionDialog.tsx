@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { CircleCheck, FolderOpen, LoaderCircle, TriangleAlert } from 'lucide-react'
+import { textOn } from '../color'
 import {
   ENGINE_IDS,
   ENGINES,
@@ -269,7 +270,12 @@ export function ConnectionDialog({ editing }: { editing?: ConnectionSummary }): 
                   key={env}
                   className={form.environment === env ? 'active' : ''}
                   aria-pressed={form.environment === env}
-                  style={{ '--env': ENVIRONMENTS[env].color } as React.CSSProperties}
+                  style={
+                    {
+                      '--env': ENVIRONMENTS[env].color,
+                      '--env-text': textOn(ENVIRONMENTS[env].color)
+                    } as React.CSSProperties
+                  }
                   onClick={() => update({ environment: env })}
                 >
                   {ENVIRONMENTS[env].label}

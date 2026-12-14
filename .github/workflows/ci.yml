@@ -30,7 +30,7 @@ jobs:
         env:
           MERIDIAN_E2E_SHOTS: ${{ github.workspace }}/apps/desktop
       - name: Package (unsigned)
-        run: npx electron-builder --publish never
+        run: npx electron-builder --config electron-builder.config.cjs --publish never
         working-directory: apps/desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'

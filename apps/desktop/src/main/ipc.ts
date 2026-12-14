@@ -18,7 +18,7 @@ type Handler<C extends InvokeChannel> = (
   ...args: InvokeChannels[C]['args']
 ) => Promise<InvokeChannels[C]['result']> | InvokeChannels[C]['result']
 
-function handle<C extends InvokeChannel>(channel: C, fn: Handler<C>): void {
+export function handle<C extends InvokeChannel>(channel: C, fn: Handler<C>): void {
   ipcMain.handle(channel, (_e, ...args) => fn(...(args as InvokeChannels[C]['args'])))
 }
 
@@ -41,7 +41,13 @@ const SQL_FILTERS = [
 ]
 const MAX_FILE_BYTES = 50 * 1024 * 1024
 
-export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: AppStore): void {
+export function registerIpc(
+  store: ConnectionStore,
+  worker: DbWorker,
+  appStore: AppStore,
+  /** Throws once the trial or license no longer allows connecting to databases. */
+  assertLicensed: () => void
+): void {
   /** sessionId -> connectionId, so deleting a connection closes its sessions. */
   const sessions = new Map<string, string>()
   /** Editor sessions, whose statements are recorded in the history. */
@@ -52,6 +58,7 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
    */
   const promptedSecrets = new Map<string, ConnectionSecrets>()
 
+  worker.onProgress = (p) => send('task:progress', p)
   worker.onRestart = (reason) => {
     sessions.clear()
     editorSessions.clear()
@@ -97,12 +104,14 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
     store.delete(id)
   })
   handle('connections:test', (config, changes) => {
+    assertLicensed()
     // Editing a saved connection: start from its stored secrets so an untouched password still works.
     const stored = config.id && store.has(config.id) ? store.get(config.id).secrets : {}
     return worker.call('test', { config, secrets: applyChanges(stored, changes) })
   })
 
   handle('session:open', async (connectionId, typed, options) => {
+    assertLicensed()
     const { config, secrets } = store.get(connectionId)
     // Only the secrets actually typed; an absent field must not blank out a remembered one.
     const prompted = typed
@@ -195,6 +204,28 @@ export function registerIpc(store: ConnectionStore, worker: DbWorker, appStore: 
     await writeFile(target, content, 'utf8')
     return target
   })
+
+  handle('dialog:saveFile', async (opts) => {
+    const win = BrowserWindow.getFocusedWindow()
+    const options = { title: opts.title, defaultPath: opts.defaultPath, filters: opts.filters }
+    const r = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    return r.canceled || !r.filePath ? null : r.filePath
+  })
+  handle('file:write', async (path, content, encoding) => {
+    await writeFile(
+      path,
+      encoding === 'base64' ? Buffer.from(content, 'base64') : content,
+      encoding === 'base64' ? undefined : 'utf8'
+    )
+  })
+  handle('tools:snapshot', (sessionId, schema, taskId) => worker.call('snapshot', { sessionId, schema, taskId }))
+  handle('tools:read-table', (sessionId, schema, table, columns, orderBy, limit, taskId) =>
+    worker.call('readTable', { sessionId, schema, table, columns, orderBy, limit, taskId })
+  )
+  handle('tools:export', (request) => worker.call('exportData', request))
+  handle('tools:preview-import', (path, format, delimiter) => worker.call('previewImport', { path, format, delimiter }))
+  handle('tools:import', (request) => worker.call('importData', request))
+  handle('tools:cancel', (taskId) => worker.call('cancelTask', { taskId }))
 
   handle('meta:schemas', (sessionId) => worker.call('schemas', { sessionId }))
   handle('meta:objects', (sessionId, schema, kind) => worker.call('objects', { sessionId, schema, kind }))

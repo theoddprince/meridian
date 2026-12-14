@@ -16,7 +16,8 @@ import {
   Check,
   Puzzle,
   Network,
-  Gauge
+  Gauge,
+  Download
 } from 'lucide-react'
 import { ENGINES, ENVIRONMENTS } from '@meridian/core'
 import { useStore } from '../store'
@@ -296,6 +297,20 @@ export function SqlEditor({ tabId }: { tabId: string }): React.JSX.Element | nul
                 engine={connection.engine}
                 onFetchMore={() => void useEditors.getState().fetchMore(tabId, activeResult.id)}
                 onFetchAll={() => void useEditors.getState().fetchMore(tabId, activeResult.id, true)}
+                toolbarExtra={
+                  <button
+                    title="Export every row of this result to a file"
+                    onClick={() =>
+                      useStore.getState().openDialog({
+                        kind: 'export',
+                        connectionId: connection.id,
+                        source: { kind: 'query', sql: activeResult.sql, title: activeResult.title }
+                      })
+                    }
+                  >
+                    <Download size={13} /> Export…
+                  </button>
+                }
               />
             ) : ed.activeResult === 'plan' && ed.plan ? (
               <PlanView key={`${ed.plan.sql}${ed.plan.status}`} plan={ed.plan} />

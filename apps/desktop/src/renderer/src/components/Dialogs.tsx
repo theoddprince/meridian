@@ -5,6 +5,9 @@ import type { BindInput } from '../editor/editors'
 import { useStore } from '../store'
 import { ConnectionDialog } from './ConnectionDialog'
 import { Field, Modal } from './Modal'
+import { ExportDialog } from '../tools/ExportDialog'
+import { ImportWizard } from '../tools/ImportWizard'
+import { AboutDialog, LicenseDialog, SettingsDialog } from '../app/ReleaseDialogs'
 
 export function Dialogs(): React.JSX.Element | null {
   const dialog = useStore((s) => s.dialog)
@@ -26,6 +29,16 @@ export function Dialogs(): React.JSX.Element | null {
       return <SnippetDialog {...dialog} />
     case 'review':
       return <ReviewDialog {...dialog} />
+    case 'export':
+      return <ExportDialog connectionId={dialog.connectionId} source={dialog.source} />
+    case 'import':
+      return <ImportWizard connectionId={dialog.connectionId} schema={dialog.schema} table={dialog.table} />
+    case 'settings':
+      return <SettingsDialog />
+    case 'license':
+      return <LicenseDialog />
+    case 'about':
+      return <AboutDialog doc={dialog.doc} />
   }
 }
 

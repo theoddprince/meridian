@@ -1,5 +1,12 @@
 import { utilityProcess, type UtilityProcess } from 'electron'
-import type { WorkerMethod, WorkerMethods, WorkerRequest, WorkerResponse } from '@meridian/ipc-contract'
+import type {
+  TaskProgress,
+  WorkerEvent,
+  WorkerMethod,
+  WorkerMethods,
+  WorkerRequest,
+  WorkerResponse
+} from '@meridian/ipc-contract'
 
 /**
  * Owns the DB worker utilityProcess. All database drivers run there, so a slow
@@ -13,6 +20,8 @@ export class DbWorker {
 
   /** Called after the worker died unexpectedly and was restarted; all sessions are gone. */
   onRestart: (reason: string) => void = () => undefined
+  /** Progress of long tasks, pushed by the worker. */
+  onProgress: (p: TaskProgress) => void = () => undefined
 
   constructor(private readonly entry: string) {}
 
@@ -20,7 +29,11 @@ export class DbWorker {
     this.stopping = false
     const proc = utilityProcess.fork(this.entry, [], { serviceName: 'Meridian SQL DB Worker', stdio: 'inherit' })
     this.proc = proc
-    proc.on('message', (msg: WorkerResponse) => {
+    proc.on('message', (msg: WorkerResponse | WorkerEvent) => {
+      if ('event' in msg) {
+        this.onProgress(msg.progress)
+        return
+      }
       const p = this.pending.get(msg.id)
       if (!p) return
       this.pending.delete(msg.id)

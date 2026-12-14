@@ -1,6 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
 export function Modal({
   title,
   onClose,
@@ -18,13 +21,39 @@ export function Modal({
 }): React.JSX.Element {
   const ref = useRef<HTMLFormElement>(null)
 
+  // Focus moves into the dialog on open and back to where it was on close.
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    const form = ref.current
+    const first =
+      form?.querySelector<HTMLElement>('input:not([type=hidden]):not([disabled]), select, textarea') ??
+      form?.querySelector<HTMLElement>('.modal-body button, .modal-footer button.primary')
+    first?.focus()
+    return () => {
+      if (previous?.isConnected) previous.focus()
+    }
+  }, [])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose()
+      // Tab cycles inside the dialog instead of wandering into the window behind it.
+      if (e.key === 'Tab' && ref.current) {
+        const items = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null)
+        if (!items.length) return
+        const first = items[0]!
+        const last = items[items.length - 1]!
+        const inside = ref.current.contains(document.activeElement)
+        if (e.shiftKey && (document.activeElement === first || !inside)) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+          e.preventDefault()
+          first.focus()
+        }
+      }
     }
     window.addEventListener('keydown', onKey)
-    // Focus the first field.
-    ref.current?.querySelector<HTMLElement>('input:not([type=hidden]):not([disabled]), select, textarea')?.focus()
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 

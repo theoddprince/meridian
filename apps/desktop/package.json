@@ -7,15 +7,18 @@
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "build": "node scripts/notices.mjs && electron-vite build",
     "preview": "electron-vite preview",
-    "dist": "electron-vite build && electron-builder",
-    "smoke": "node scripts/smoke.mjs"
+    "dist": "npm run build && electron-builder --config electron-builder.config.cjs --publish never",
+    "smoke": "node scripts/smoke.mjs",
+    "notices": "node scripts/notices.mjs",
+    "icon": "electron scripts/icon.cjs"
   },
   "devDependencies": {
     "@meridian/core": "0.1.0",
     "@meridian/ipc-contract": "0.1.0",
     "@meridian/sql-tools": "0.1.0",
+    "@sentry/electron": "^8.5.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
@@ -31,6 +34,7 @@
   "author": "Meridian SQL",
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.34",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^1.91.0",
     "mssql": "^12.8.4",
     "mysql2": "^3.26.6",

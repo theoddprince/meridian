@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   Activity,
+  Blocks,
   ChevronDown,
+  Download,
+  GitCompareArrows,
+  Upload,
+  Workflow,
   ChevronRight,
   Code,
   Copy,
@@ -156,6 +161,16 @@ export function ConnectionTree(): React.JSX.Element {
       case 'Enter':
         activate(row)
         break
+      case 'ContextMenu':
+      case 'F10': {
+        if (e.key === 'F10' && !e.shiftKey) return
+        // The keyboard's menu key or Shift+F10: the row's menu, next to the row.
+        const items = menuFor(row)
+        const el = scrollRef.current?.querySelector<HTMLElement>('.tree-row.selected')
+        const r = el?.getBoundingClientRect()
+        if (items.length && r) setMenu({ x: r.left + 24, y: r.bottom, items })
+        break
+      }
       default:
         return
     }
@@ -188,7 +203,14 @@ export function ConnectionTree(): React.JSX.Element {
     if (row.type === 'folder') {
       return [
         ...(row.kind === 'table'
-          ? [{ label: 'New Table…', icon: Plus, onSelect: () => s.newTable(row.connectionId, row.schema) }]
+          ? [
+              { label: 'New Table…', icon: Plus, onSelect: () => s.newTable(row.connectionId, row.schema) },
+              {
+                label: 'Import Data…',
+                icon: Upload,
+                onSelect: () => s.openDialog({ kind: 'import', connectionId: row.connectionId, schema: row.schema })
+              }
+            ]
           : []),
         {
           label: 'Refresh',
@@ -212,6 +234,30 @@ export function ConnectionTree(): React.JSX.Element {
           : queryable
             ? [{ label: 'View Data', icon: Table2, onSelect: at('data') }]
             : []),
+        ...(queryable
+          ? [
+              {
+                label: 'Export Data…',
+                icon: Download,
+                onSelect: () =>
+                  s.openDialog({
+                    kind: 'export',
+                    connectionId: row.connectionId,
+                    source: { kind: 'table', schema: o.schema, name: o.name }
+                  })
+              }
+            ]
+          : []),
+        ...(o.kind === 'table'
+          ? [
+              {
+                label: 'Import Data…',
+                icon: Upload,
+                onSelect: () =>
+                  s.openDialog({ kind: 'import', connectionId: row.connectionId, schema: o.schema, table: o.name })
+              }
+            ]
+          : []),
         ...(hasSource(o) ? [{ label: 'Edit Source', icon: Code, onSelect: at('source') }] : []),
         ...(queryable && engine
           ? [
@@ -234,9 +280,28 @@ export function ConnectionTree(): React.JSX.Element {
       ]
     }
     if (row.type === 'schema') {
+      const c = row.connectionId
       return [
-        { label: 'New Table…', icon: Plus, onSelect: () => s.newTable(row.connectionId, row.schema) },
-        { label: 'Copy Name', icon: Copy, onSelect: () => void navigator.clipboard.writeText(row.schema) }
+        { label: 'New Table…', icon: Plus, onSelect: () => s.newTable(c, row.schema) },
+        {
+          label: 'Query Builder',
+          icon: Blocks,
+          onSelect: () => s.openTool('builder', c, row.schema),
+          separatorBefore: true
+        },
+        { label: 'ER Diagram', icon: Workflow, onSelect: () => s.openTool('erd', c, row.schema) },
+        { label: 'Compare Schema…', icon: GitCompareArrows, onSelect: () => s.openTool('compare', c, row.schema) },
+        {
+          label: 'Import Data…',
+          icon: Upload,
+          onSelect: () => s.openDialog({ kind: 'import', connectionId: c, schema: row.schema })
+        },
+        {
+          label: 'Copy Name',
+          icon: Copy,
+          onSelect: () => void navigator.clipboard.writeText(row.schema),
+          separatorBefore: true
+        }
       ]
     }
     return []

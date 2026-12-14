@@ -21,6 +21,7 @@
     "test:e2e": "vitest run --config vitest.e2e.config.mts"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
     "@types/mssql": "^12.3.2",
     "@types/node": "^26.6.12",

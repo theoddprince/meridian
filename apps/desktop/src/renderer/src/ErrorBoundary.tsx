@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { reportRendererError } from './app/release'
 
 /**
  * Last line of defence for rendering errors: shows what went wrong and how to recover, instead of
@@ -14,6 +15,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error('[renderer] unhandled render error:', error, info.componentStack)
+    reportRendererError('render', error)
   }
 
   render(): ReactNode {
