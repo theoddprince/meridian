@@ -1,41 +1,128 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Eye, EyeOff, Plug, Plus, RefreshCw, Search, Unplug, X } from 'lucide-react'
 import type { AppInfo, WorkerHealth } from '@meridian/ipc-contract'
-import { ENGINES, type EngineId } from '@meridian/core'
+import { ENGINE_IDS, ENGINES, ENVIRONMENTS } from '@meridian/core'
+import { call, message, on } from './api'
+import { ConnectionTree } from './components/ConnectionTree'
+import { Dialogs } from './components/Dialogs'
+import { EngineBadge } from './components/icons'
+import { ObjectView } from './components/ObjectView'
 import { Logo } from './Logo'
+import { useStore } from './store'
 
-const TOOLBAR = ['New Connection', 'SQL Editor', 'Run', 'Explain Plan', 'Commit', 'Rollback'] as const
+const SEP = '\u0001'
+
+/** Connection the user is currently working with: the active tab's, else the selected tree node's. */
+function useActiveConnectionId(): string | undefined {
+  return useStore((s) => {
+    const tab = s.tabs.find((t) => t.id === s.activeTab)
+    if (tab?.kind === 'object') return tab.connectionId
+    const parts = s.selectedId?.split(SEP)
+    return parts && parts[0] !== 'g' ? parts[1] : undefined
+  })
+}
 
 export function App(): React.JSX.Element {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [health, setHealth] = useState<WorkerHealth | null>(null)
   const [workerError, setWorkerError] = useState<string | null>(null)
+  const [sidebarWidth, setSidebarWidth] = useState(300)
+
+  const st = useStore()
+  const activeConnectionId = useActiveConnectionId()
+  const active = st.connections.find((c) => c.id === activeConnectionId)
+  const activeSession = active ? st.sessions[active.id] : undefined
+  const filterRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    void window.meridian.invoke('app:info').then(setInfo)
+    void call('app:info').then(setInfo)
+    useStore
+      .getState()
+      .loadConnections()
+      .catch((e: unknown) => useStore.getState().notify('error', message(e)))
     const ping = (): void => {
-      window.meridian
-        .invoke('worker:ping')
+      call('worker:ping')
         .then((h) => {
           setHealth(h)
           setWorkerError(null)
         })
-        .catch((e: Error) => setWorkerError(e.message))
+        .catch((e: unknown) => setWorkerError(message(e)))
     }
     ping()
     const t = setInterval(ping, 5000)
-    return () => clearInterval(t)
+    const offMenu = on('menu:new-connection', () => useStore.getState().openDialog({ kind: 'connection' }))
+    const offReset = on('sessions:reset', (reason) => useStore.getState().resetSessions(reason))
+    const onKey = (e: KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        filterRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      clearInterval(t)
+      offMenu()
+      offReset()
+      window.removeEventListener('keydown', onKey)
+    }
   }, [])
 
+  // Notices fade out on their own.
+  useEffect(() => {
+    if (!st.notice) return
+    const t = setTimeout(() => useStore.setState({ notice: null }), st.notice.kind === 'error' ? 8000 : 4000)
+    return () => clearTimeout(t)
+  }, [st.notice])
+
+  useEffect(() => {
+    document.title = active ? `${active.name} — Meridian SQL` : 'Meridian SQL'
+  }, [active])
+
+  function startResize(e: React.MouseEvent): void {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = sidebarWidth
+    const move = (ev: MouseEvent): void => setSidebarWidth(Math.min(600, Math.max(200, startW + ev.clientX - startX)))
+    const up = (): void => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+
   const isMac = info?.platform === 'darwin'
+  const activeTab = st.tabs.find((t) => t.id === st.activeTab) ?? st.tabs[0]
+  const prodActive = active?.environment === 'prod' && Boolean(activeSession)
 
   return (
-    <div className={`shell ${isMac ? 'mac' : ''}`}>
+    <div
+      className={`shell ${isMac ? 'mac' : ''} ${prodActive ? 'prod-active' : ''}`}
+      style={{ '--sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+    >
       <header className="titlebar">
         <Logo size={18} />
         <span className="brand">Meridian SQL</span>
         <nav className="toolbar" aria-label="Main toolbar">
-          {TOOLBAR.map((t) => (
-            <button key={t} disabled title={`${t} (coming soon)`}>
+          <button onClick={() => st.openDialog({ kind: 'connection' })} title="New Connection (Ctrl+Shift+N)">
+            <Plus size={14} /> New Connection
+          </button>
+          {active && activeSession ? (
+            <button onClick={() => void st.disconnect(active.id)} title={`Disconnect ${active.name}`}>
+              <Unplug size={14} /> Disconnect
+            </button>
+          ) : (
+            <button
+              disabled={!active || st.connecting[active.id]}
+              onClick={() => active && void st.connect(active.id)}
+              title={active ? `Connect ${active.name}` : 'Select a connection'}
+            >
+              <Plug size={14} /> Connect
+            </button>
+          )}
+          <span className="toolbar-sep" />
+          {['SQL Editor', 'Run', 'Explain Plan', 'Commit', 'Rollback'].map((t) => (
+            <button key={t} disabled title={`${t} (coming in M2)`}>
               {t}
             </button>
           ))}
@@ -43,51 +130,126 @@ export function App(): React.JSX.Element {
       </header>
 
       <aside className="explorer" aria-label="Object explorer">
-        <div className="panel-title">Connections</div>
-        <div className="empty">
-          <p>No connections yet.</p>
-          <button className="primary" disabled>
-            + New Connection
+        <div className="panel-header">
+          <span className="panel-title">Connections</span>
+          <span className="spacer" />
+          <button
+            className="icon-button"
+            title={st.showSystem ? 'Hide system schemas' : 'Show system schemas'}
+            aria-pressed={st.showSystem}
+            onClick={() => st.setShowSystem(!st.showSystem)}
+          >
+            {st.showSystem ? <Eye size={14} /> : <EyeOff size={14} />}
+          </button>
+          <button
+            className="icon-button"
+            title="Refresh selected connection"
+            disabled={!activeSession}
+            onClick={() => active && st.refreshConnection(active.id)}
+          >
+            <RefreshCw size={14} />
+          </button>
+          <button className="icon-button" title="New Connection" onClick={() => st.openDialog({ kind: 'connection' })}>
+            <Plus size={14} />
           </button>
         </div>
+        <div className="filter-box">
+          <Search size={13} className="muted" />
+          <input
+            ref={filterRef}
+            value={st.filter}
+            placeholder="Filter connections and objects"
+            aria-label="Filter"
+            onChange={(e) => st.setFilter(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && st.setFilter('')}
+          />
+          {st.filter && (
+            <button className="icon-button" aria-label="Clear filter" onClick={() => st.setFilter('')}>
+              <X size={12} />
+            </button>
+          )}
+        </div>
+        <ConnectionTree />
       </aside>
+      <div className="resizer" onMouseDown={startResize} role="separator" aria-orientation="vertical" />
 
       <main className="workspace">
         <div className="tabs" role="tablist">
-          <div className="tab active" role="tab" aria-selected="true">
-            Welcome
-          </div>
+          {st.tabs.map((t) => (
+            <div
+              key={t.id}
+              role="tab"
+              aria-selected={t.id === st.activeTab}
+              className={`tab ${t.id === st.activeTab ? 'active' : ''}`}
+              onClick={() => st.setActiveTab(t.id)}
+              onMouseDown={(e) => e.button === 1 && st.closeTab(t.id)}
+              title={t.kind === 'object' ? `${t.object.schema}.${t.object.name}` : undefined}
+            >
+              {t.kind === 'welcome' ? 'Welcome' : t.object.name}
+              {t.kind !== 'welcome' && (
+                <button
+                  className="tab-close"
+                  aria-label="Close tab"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    st.closeTab(t.id)
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          ))}
         </div>
-        <section className="welcome">
-          <Logo size={64} />
-          <h1>Meridian SQL</h1>
-          <p className="tagline">Professional database development &amp; administration</p>
-          <div className="engines">
-            {(Object.keys(ENGINES) as EngineId[]).map((id) => (
-              <span key={id} className="engine-chip">
-                {ENGINES[id].label}
-              </span>
-            ))}
-          </div>
-        </section>
+        <div className="tab-body">
+          {activeTab?.kind === 'object' ? (
+            <ObjectView key={activeTab.id} connectionId={activeTab.connectionId} object={activeTab.object} />
+          ) : (
+            <section className="welcome">
+              <Logo size={64} />
+              <h1>Meridian SQL</h1>
+              <p className="tagline">Professional database development &amp; administration</p>
+              <div className="engines">
+                {ENGINE_IDS.map((id) => (
+                  <span key={id} className="engine-chip">
+                    <EngineBadge engine={id} /> {ENGINES[id].label}
+                  </span>
+                ))}
+              </div>
+              <button className="primary large" onClick={() => st.openDialog({ kind: 'connection' })}>
+                <Plus size={15} /> New Connection
+              </button>
+            </section>
+          )}
+        </div>
       </main>
 
       <footer className="statusbar">
         <span>
           <span className={`dot ${health?.ok ? 'ok' : workerError ? 'err' : ''}`} />
-          {workerError
-            ? `DB worker: ${workerError}`
-            : health
-              ? `DB worker ready (pid ${health.pid})`
-              : 'Starting DB worker…'}
+          {workerError ? `DB worker: ${workerError}` : health ? 'DB worker ready' : 'Starting DB worker…'}
         </span>
+        {active && (
+          <span className="status-conn">
+            <span className="env-dot" style={{ background: ENVIRONMENTS[active.environment].color }} />
+            {active.name}
+            {activeSession ? ` · ${activeSession.serverVersion}` : ' · not connected'}
+          </span>
+        )}
         <span className="spacer" />
         {info && (
           <span>
-            v{info.version} · {info.platform}/{info.arch} · Electron {info.electron}
+            v{info.version} · {info.platform}/{info.arch}
           </span>
         )}
       </footer>
+
+      {st.notice && (
+        <div className={`toast ${st.notice.kind}`} role="alert" onClick={() => useStore.setState({ notice: null })}>
+          {st.notice.text}
+        </div>
+      )}
+      <Dialogs />
     </div>
   )
 }

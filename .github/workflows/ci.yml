@@ -25,15 +25,70 @@ jobs:
       - run: npm run build
       - name: Smoke test (launch app, wait for DB worker, screenshot)
         run: npm run smoke -- smoke-${{ matrix.os }}.png
+      - name: End-to-end tests (SQLite + embedded PostgreSQL, real app)
+        run: npm run test:e2e
+        env:
+          MERIDIAN_E2E_SHOTS: ${{ github.workspace }}/apps/desktop
       - name: Package (unsigned)
         run: npx electron-builder --publish never
         working-directory: apps/desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: meridian-sql-${{ matrix.os }}
           path: |
             apps/desktop/release/*/*.exe
             apps/desktop/release/*/*.dmg
-            apps/desktop/smoke-*.png
+            apps/desktop/*.png
+
+  # Every driver against real servers. Linux runners are the only ones with service containers.
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: Meridian_ci_2026
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: Meridian_ci_2026
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pMeridian_ci_2026" --health-interval 5s --health-timeout 5s --health-retries 40
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: Meridian_ci_2026!
+        ports: ['1433:1433']
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Meridian_ci_2026!' -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 5s --health-retries 30
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_PASSWORD: Meridian_ci_2026
+          APP_USER: meridian
+          APP_USER_PASSWORD: Meridian_ci_2026
+        ports: ['1521:1521']
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 10s --health-timeout 5s --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:integration
+        env:
+          MERIDIAN_IT_POSTGRES: '{"host":"localhost","port":5432,"user":"postgres","password":"Meridian_ci_2026","database":"postgres"}'
+          MERIDIAN_IT_MYSQL: '{"host":"127.0.0.1","port":3306,"user":"root","password":"Meridian_ci_2026"}'
+          MERIDIAN_IT_MSSQL: '{"host":"localhost","port":1433,"user":"sa","password":"Meridian_ci_2026!","database":"master"}'
+          MERIDIAN_IT_ORACLE: '{"host":"localhost","port":1521,"user":"meridian","password":"Meridian_ci_2026","serviceName":"FREEPDB1"}'

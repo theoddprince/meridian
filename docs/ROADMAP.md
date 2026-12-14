@@ -27,10 +27,11 @@ The local toolchain is already present: Node 24, npm 11 and git.
   - Monaco editor with SQL/PL-SQL syntax, schema-aware autocomplete and formatting (`sql-formatter`)
   - A virtualized result grid for millions of rows (AG Grid Community or TanStack Table + virtual)
   - Dockable panels (`dockview`)
-  - State in Zustand, styling in Tailwind, and a light/dark theme
+  - State in Zustand; styling with CSS custom properties (design tokens) and a light/dark theme
 - **Storage:**
-  - App metadata (connections, history, snippets, settings) in a local SQLite database
-  - Passwords in the OS keychain (Windows Credential Manager / macOS Keychain) via Electron `safeStorage`
+  - Saved connections in `connections.json` in the user-data folder, written atomically
+  - Passwords encrypted with Electron `safeStorage` (Windows DPAPI / macOS Keychain); they never reach the renderer
+  - History, snippets and settings (M2) in a local SQLite database via the built-in `node:sqlite`
 - **Repo layout (npm workspaces monorepo):**
   - `apps/desktop`: the Electron app
   - `packages/core`: the drivers
@@ -44,12 +45,12 @@ The local toolchain is already present: Node 24, npm 11 and git.
 
 ## Milestones
 
-**M0: Foundation (week 1–2)**
+**M0: Foundation (week 1–2)** ✅ Done
 - Create the folder and repo, set up the monorepo, the Electron + React shell, the typed IPC and CI (GitHub Actions matrix: windows-latest and macos-latest).
 - Set up lint, test, the app icon and branding, and an unsigned dev build on both OSs.
 - Exit criterion: the empty, themed app window launches on Windows and macOS from CI artifacts.
 
-**M1: Connections & Object Explorer (week 3–5)**
+**M1: Connections & Object Explorer (week 3–5)** ✅ Done. MySQL, SQL Server and Oracle are checked by the CI `integration` job; SQLite and PostgreSQL also run locally.
 - Connection manager: groups, colors per environment (prod = red), SSH tunnel, SSL/TLS, Oracle TNS/Easy Connect, test connection, secure password storage.
 - Driver adapters for all five engines.
 - Schema tree: lazy-loaded schemas, tables, views, indexes, sequences, procedures/functions/packages and triggers, with filtering and search.

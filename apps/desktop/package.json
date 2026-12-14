@@ -25,5 +25,16 @@
     "react-dom": "^19.3.1",
     "vite": "^8.4.2"
   },
-  "author": "Meridian SQL"
+  "author": "Meridian SQL",
+  "dependencies": {
+    "@tanstack/react-virtual": "^3.14.34",
+    "lucide-react": "^1.91.0",
+    "mssql": "^12.8.4",
+    "mysql2": "^3.26.6",
+    "oracledb": "^26.1.0",
+    "pg": "^8.23.1",
+    "pg-cursor": "^2.22.1",
+    "ssh2": "^1.17.0",
+    "zustand": "^5.1.0"
+  }
 }

@@ -16,17 +16,36 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "postinstall": "install-electron",
-    "smoke": "npm run smoke -w @meridian/desktop --"
+    "smoke": "npm run smoke -w @meridian/desktop --",
+    "test:integration": "vitest run --config vitest.integration.config.mts",
+    "test:e2e": "vitest run --config vitest.e2e.config.mts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/mssql": "^12.3.2",
     "@types/node": "^26.6.12",
+    "@types/oracledb": "^26.0.1",
+    "@types/pg": "^8.23.1",
+    "@types/ssh2": "^1.15.6",
+    "embedded-postgres": "^18.7.0-beta.19",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.0",
+    "playwright": "^1.66.0",
     "prettier": "^3.10.2",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "@embedded-postgres/darwin-arm64": true,
+    "@embedded-postgres/darwin-x64": true,
+    "@embedded-postgres/linux-arm64": true,
+    "@embedded-postgres/linux-x64": true,
+    "@embedded-postgres/windows-x64": true,
+    "cpu-features": false,
+    "electron-winstaller": false,
+    "oracledb": false,
+    "ssh2": false
   }
 }
