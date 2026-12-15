@@ -244,6 +244,7 @@ if (oracleEnv) {
       `CREATE FUNCTION f_double(x NUMBER) RETURN NUMBER IS BEGIN RETURN x * 2; END;`,
       `CREATE PROCEDURE p_touch IS BEGIN NULL; END;`,
       `CREATE PACKAGE pkg_util IS FUNCTION one RETURN NUMBER; END pkg_util;`,
+      `CREATE PACKAGE BODY pkg_util IS FUNCTION one RETURN NUMBER IS BEGIN RETURN 1; END; END pkg_util;`,
       `CREATE TRIGGER trg_customers BEFORE INSERT ON customers FOR EACH ROW BEGIN NULL; END;`
     ],
     teardown: [dropAll],
@@ -265,7 +266,8 @@ if (oracleEnv) {
       series: (n) => `SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= ${n}`,
       bind: { sql: 'SELECT :v AS v FROM dual', name: ':v' },
       table: 'customers',
-      sleep: 'BEGIN DBMS_SESSION.SLEEP(30); END;',
+      sleep: 'BEGIN DBMS_SESSION.SLEEP(10); END;',
+      cancelWaits: true,
       message: "BEGIN DBMS_OUTPUT.PUT_LINE('hello'); END;",
       twoResults: `DECLARE c1 SYS_REFCURSOR; c2 SYS_REFCURSOR;
 BEGIN
