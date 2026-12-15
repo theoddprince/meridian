@@ -152,7 +152,8 @@ class MssqlSession implements DbSession {
 
   async setAutoCommit(on: boolean): Promise<void> {
     await this.closeOpen()
-    await this.all(`SET IMPLICIT_TRANSACTIONS ${on ? 'OFF' : 'ON'}`)
+    // A batch, not a parameterised query: SET inside sp_executesql reverts when that call returns.
+    await this.pool.request().batch(`SET IMPLICIT_TRANSACTIONS ${on ? 'OFF' : 'ON'}`)
   }
 
   async commit(): Promise<void> {
@@ -511,11 +512,12 @@ class MssqlSession implements DbSession {
   async explain(text: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult> {
     await this.closeOpen()
     const stmt = withoutTerminator(text)
-    const run = async (): Promise<sql.IResult<Row>> => {
+    /** SHOWPLAN applies to batches only: a query sent as an RPC (sp_executesql) returns no plan. */
+    const run = async (asBatch = false): Promise<sql.IResult<Row>> => {
       const req = this.pool.request()
       for (const b of binds) req.input(b.name.slice(1), b.value)
       try {
-        return await req.query(stmt)
+        return await (asBatch ? req.batch(stmt) : req.query(stmt))
       } catch (e) {
         throw mssqlError(e)
       }
@@ -549,7 +551,7 @@ class MssqlSession implements DbSession {
       // SHOWPLAN_XML must be the only statement in its batch.
       await this.pool.request().batch('SET SHOWPLAN_XML ON')
       try {
-        xml = plans(await run())
+        xml = plans(await run(true))
       } finally {
         await this.pool
           .request()

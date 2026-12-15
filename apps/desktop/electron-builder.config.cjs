@@ -39,7 +39,10 @@ module.exports = {
     enableNodeOptionsEnvironmentVariable: false,
     enableNodeCliInspectArguments: false,
     enableEmbeddedAsarIntegrityValidation: true,
-    onlyLoadAppFromAsar: true
+    onlyLoadAppFromAsar: true,
+    // Flipping fuses breaks Electron's ad-hoc signature, and Apple Silicon refuses to run unsigned code.
+    // A Developer ID signature replaces it; without one, re-apply an ad-hoc signature.
+    resetAdHocDarwinSignature: !macSigned
   },
   win: {
     target: [{ target: 'nsis', arch: ['x64', 'arm64'] }],
