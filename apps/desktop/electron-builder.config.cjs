@@ -66,6 +66,11 @@ module.exports = {
       { target: 'zip', arch: ['universal'] }
     ],
     artifactName: 'Meridian-SQL-${version}-mac-${arch}.${ext}',
+    // A universal app merges the x64 and arm64 builds, and refuses native files that are the same in
+    // both. These come from npm as one binary for every arch (oracledb's prebuilds; ssh2's optional
+    // addons compiled on the build machine). All are optional at runtime: oracledb loads its binary
+    // only in thick mode, and ssh2 falls back to JavaScript. So keep one copy as it is.
+    x64ArchFiles: '**/node_modules/{oracledb,ssh2,cpu-features}/**/*.node',
     hardenedRuntime: true,
     entitlements: 'build/entitlements.mac.plist',
     entitlementsInherit: 'build/entitlements.mac.plist',
