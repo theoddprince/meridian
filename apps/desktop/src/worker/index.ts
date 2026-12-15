@@ -283,6 +283,11 @@ const handlers: Handlers = {
     })
   },
 
+  databases: async ({ sessionId }) => {
+    const { session } = state(sessionId)
+    if (!session.listDatabases) throw new Error(`${session.engine} connections show one database`)
+    return session.listDatabases()
+  },
   schemas: ({ sessionId }) => state(sessionId).session.listSchemas(),
   objects: ({ sessionId, schema, kind }) => state(sessionId).session.listObjects(schema, kind),
   columns: ({ sessionId, schema, table }) => state(sessionId).session.listColumns(schema, table),

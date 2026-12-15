@@ -174,6 +174,7 @@ export function normalize(input: ConnectionConfig): ConnectionConfig {
   }
   if (input.engine === 'oracle') config.oracle = { connectionType: 'basic', ...input.oracle }
   if (input.engine === 'mssql' && input.mssql) config.mssql = { ...input.mssql }
+  if (ENGINES[input.engine].databases && input.showAllDatabases === false) config.showAllDatabases = false
   return config
 }
 

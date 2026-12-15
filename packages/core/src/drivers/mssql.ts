@@ -11,6 +11,7 @@ import type {
   ObjectSource,
   QueryColumn,
   QueryResult,
+  DatabaseInfo,
   SchemaInfo,
   SchemaObject,
   ServerMetric,
@@ -250,6 +251,18 @@ class MssqlSession implements DbSession {
       rows: rs.map((row: Row) => cols.map((c) => row[c.name])),
       elapsedMs: performance.now() - start
     }
+  }
+
+  async listDatabases(): Promise<DatabaseInfo[]> {
+    // Online databases this login may use; master, tempdb, model and msdb count as system databases.
+    const rows = await this.all(`
+      SELECT name,
+             CASE WHEN name = DB_NAME() THEN 1 ELSE 0 END AS is_default,
+             CASE WHEN database_id <= 4 THEN 1 ELSE 0 END AS is_system
+      FROM sys.databases
+      WHERE state = 0 AND HAS_DBACCESS(name) = 1
+      ORDER BY name`)
+    return rows.map((r) => ({ name: str(r['name']), isDefault: bool(r['is_default']), isSystem: bool(r['is_system']) }))
   }
 
   async listSchemas(): Promise<SchemaInfo[]> {

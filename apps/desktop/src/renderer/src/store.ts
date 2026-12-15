@@ -1,11 +1,15 @@
 import { create } from 'zustand'
-import type {
-  ColumnInfo,
-  ConnectionSecrets,
-  ConnectionSummary,
-  ObjectKind,
-  SchemaInfo,
-  SchemaObject
+import {
+  databaseConnectionId,
+  ENGINES,
+  splitConnectionId,
+  type ColumnInfo,
+  type ConnectionSecrets,
+  type ConnectionSummary,
+  type DatabaseInfo,
+  type ObjectKind,
+  type SchemaInfo,
+  type SchemaObject
 } from '@meridian/core'
 import type { LegalDocument } from '@meridian/ipc-contract'
 import type { BindVariable } from '@meridian/sql-tools'
@@ -113,11 +117,14 @@ const SEP = '\u0001'
 export const key = (...parts: string[]): string => parts.join(SEP)
 
 interface State {
+  /** Saved connections, followed by a connection to each other database listed under one (see `databaseConnectionId`). */
   connections: ConnectionSummary[]
   sessions: Record<string, Session>
   connecting: Record<string, boolean>
   connectErrors: Record<string, string>
   expanded: Record<string, boolean>
+  /** Databases on the server, by saved connection, for engines that list them. */
+  databases: Record<string, Load<DatabaseInfo[]>>
   schemas: Record<string, Load<SchemaInfo[]>>
   objects: Record<string, Load<SchemaObject[]>>
   columns: Record<string, Load<ColumnInfo[]>>
@@ -138,6 +145,7 @@ interface State {
   duplicateConnection(id: string): Promise<void>
   resetSessions(reason: string): void
   setExpanded(nodeId: string, open: boolean): void
+  loadDatabases(connectionId: string): Promise<void>
   loadSchemas(connectionId: string): Promise<void>
   loadObjects(connectionId: string, schema: string, kind: ObjectKind): Promise<void>
   loadColumns(connectionId: string, schema: string, table: string): Promise<void>
@@ -171,6 +179,31 @@ export function missingSecrets(c: ConnectionSummary): { needPassword: boolean; n
   }
 }
 
+/** True when the tree lists the server's databases under this saved connection. */
+export function listsDatabases(c: ConnectionSummary): boolean {
+  return ENGINES[c.engine].databases && c.showAllDatabases !== false && !splitConnectionId(c.id).database
+}
+
+/** The saved connections plus a connection to every other database listed under them. */
+function withDatabases(
+  connections: ConnectionSummary[],
+  databases: Record<string, Load<DatabaseInfo[]>>
+): ConnectionSummary[] {
+  const saved = connections.filter((c) => !splitConnectionId(c.id).database)
+  const derived = saved.flatMap((c) => {
+    const list = databases[c.id]
+    // While the list reloads, keep the connections open tabs refer to.
+    if (list?.status === 'loading') {
+      return connections.filter((x) => x.id !== c.id && splitConnectionId(x.id).connectionId === c.id)
+    }
+    if (list?.status !== 'ready' || !listsDatabases(c)) return []
+    return list.items
+      .filter((d) => !d.isDefault)
+      .map((d) => ({ ...c, id: databaseConnectionId(c.id, d.name), name: `${c.name} / ${d.name}`, database: d.name }))
+  })
+  return [...saved, ...derived]
+}
+
 /** Drops every cached tree entry that belongs to a connection. */
 function withoutConnection<T>(rec: Record<string, T>, connectionId: string): Record<string, T> {
   const prefix = connectionId + SEP
@@ -179,7 +212,7 @@ function withoutConnection<T>(rec: Record<string, T>, connectionId: string): Rec
 
 export const useStore = create<State>()((set, get) => {
   async function load<T>(
-    field: 'schemas' | 'objects' | 'columns',
+    field: 'databases' | 'schemas' | 'objects' | 'columns',
     k: string,
     connectionId: string,
     fetch: (sessionId: string) => Promise<T>
@@ -201,6 +234,7 @@ export const useStore = create<State>()((set, get) => {
     connecting: {},
     connectErrors: {},
     expanded: {},
+    databases: {},
     schemas: {},
     objects: {},
     columns: {},
@@ -215,13 +249,19 @@ export const useStore = create<State>()((set, get) => {
 
     async loadConnections() {
       const connections = await call('connections:list')
-      set({ connections })
+      set((s) => ({ connections: withDatabases(connections, s.databases) }))
+      // A connection edited to list its databases while it is connected.
+      for (const c of connections) {
+        if (listsDatabases(c) && get().sessions[c.id] && !get().databases[c.id]) void get().loadDatabases(c.id)
+      }
     },
 
     async connect(connectionId, prompted) {
       const c = get().connections.find((x) => x.id === connectionId)
       if (!c || get().sessions[connectionId] || get().connecting[connectionId]) return
-      if (!prompted) {
+      // Another database of a connected server: the main process reuses the secrets typed for it.
+      const derived = splitConnectionId(connectionId).database !== undefined
+      if (!prompted && !derived) {
         const need = missingSecrets(c)
         if (need.needPassword || need.needSshPassword) {
           set({ dialog: { kind: 'password', connection: c, ...need } })
@@ -236,8 +276,10 @@ export const useStore = create<State>()((set, get) => {
         const info = await call('session:open', connectionId, prompted)
         set((s) => ({
           sessions: { ...s.sessions, [connectionId]: { sessionId: info.sessionId, serverVersion: info.serverVersion } },
-          expanded: { ...s.expanded, [key('c', connectionId)]: true }
+          // A saved connection opens on its own database, listed under it or not.
+          expanded: { ...s.expanded, [key('c', connectionId)]: !derived, [key('db', connectionId)]: true }
         }))
+        if (listsDatabases(c)) void get().loadDatabases(connectionId)
         if (get().pendingEditor === connectionId) {
           set({ pendingEditor: null })
           editorHooks.newEditor(connectionId)
@@ -255,6 +297,14 @@ export const useStore = create<State>()((set, get) => {
     },
 
     async disconnect(connectionId) {
+      // Connections to the server's other databases close first, each asking about its own tabs.
+      if (!splitConnectionId(connectionId).database) {
+        for (const c of get().connections) {
+          if (splitConnectionId(c.id).connectionId !== connectionId || c.id === connectionId) continue
+          await get().disconnect(c.id)
+          if (get().sessions[c.id]) return
+        }
+      }
       // SQL editors on this connection close too, after asking about uncommitted work.
       const editorTabs = get()
         .tabs.filter((t) => t.kind === 'sql' && t.connectionId === connectionId)
@@ -268,12 +318,15 @@ export const useStore = create<State>()((set, get) => {
       set((s) => {
         const sessions = { ...s.sessions }
         delete sessions[connectionId]
+        const databases = withoutConnection(s.databases, connectionId)
         return {
           sessions,
+          databases,
+          connections: withDatabases(s.connections, databases),
           schemas: withoutConnection(s.schemas, connectionId),
           objects: withoutConnection(s.objects, connectionId),
           columns: withoutConnection(s.columns, connectionId),
-          expanded: { ...s.expanded, [key('c', connectionId)]: false },
+          expanded: { ...s.expanded, [key('c', connectionId)]: false, [key('db', connectionId)]: false },
           tabs: s.tabs.filter((t) => t.kind === 'welcome' || t.connectionId !== connectionId),
           activeTab: s.tabs.some((t) => t.id === s.activeTab && t.kind !== 'welcome' && t.connectionId === connectionId)
             ? 'welcome'
@@ -314,6 +367,8 @@ export const useStore = create<State>()((set, get) => {
     resetSessions(reason) {
       set((s) => ({
         sessions: {},
+        databases: {},
+        connections: withDatabases(s.connections, {}),
         schemas: {},
         objects: {},
         columns: {},
@@ -330,6 +385,10 @@ export const useStore = create<State>()((set, get) => {
       set((s) => ({ expanded: { ...s.expanded, [nodeId]: open } }))
     },
 
+    async loadDatabases(connectionId) {
+      await load('databases', connectionId, connectionId, (sid) => call('meta:databases', sid))
+      set((s) => ({ connections: withDatabases(s.connections, s.databases) }))
+    },
     loadSchemas: (connectionId) => load('schemas', connectionId, connectionId, (sid) => call('meta:schemas', sid)),
     loadObjects: (connectionId, schema, kind) =>
       load('objects', key(connectionId, schema, kind), connectionId, (sid) => call('meta:objects', sid, schema, kind)),
@@ -346,6 +405,8 @@ export const useStore = create<State>()((set, get) => {
       }))
       // Reload whatever is currently expanded.
       void get().loadSchemas(connectionId)
+      const c = get().connections.find((x) => x.id === connectionId)
+      if (c && listsDatabases(c)) void get().loadDatabases(connectionId)
       const prefix = key('k', connectionId) + SEP
       for (const [id, open] of Object.entries(get().expanded)) {
         if (!open || !id.startsWith(prefix)) continue

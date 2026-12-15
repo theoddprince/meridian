@@ -5,6 +5,7 @@ import type {
   CompileError,
   ConnectionConfig,
   ConnectionSecrets,
+  DatabaseInfo,
   EngineId,
   ExecError,
   LockInfo,
@@ -55,6 +56,8 @@ export interface DbSession {
   transactionOpen(): Promise<boolean>
   /** Server messages collected since the last call: DBMS_OUTPUT, notices, PRINT. */
   takeMessages(): Promise<string[]>
+  /** The databases on the server this login can open; only engines with `databases` have it. */
+  listDatabases?(): Promise<DatabaseInfo[]>
   listSchemas(): Promise<SchemaInfo[]>
   listObjects(schema: string, kind: ObjectKind): Promise<SchemaObject[]>
   listColumns(schema: string, table: string): Promise<ColumnInfo[]>

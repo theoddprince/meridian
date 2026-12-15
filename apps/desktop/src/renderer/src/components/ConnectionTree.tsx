@@ -11,8 +11,10 @@ import {
   ChevronRight,
   Code,
   Copy,
+  Database,
   FileCode2,
   FolderOpen,
+  Layers,
   LoaderCircle,
   Pencil,
   PencilRuler,
@@ -47,6 +49,7 @@ export function ConnectionTree(): React.JSX.Element {
       st.connecting,
       st.connectErrors,
       st.expanded,
+      st.databases,
       st.schemas,
       st.objects,
       st.columns,
@@ -86,6 +89,14 @@ export function ConnectionTree(): React.JSX.Element {
         }
         s.setExpanded(row.id, open ?? !row.expanded)
         if (s.schemas[row.connection.id]?.status !== 'ready') void s.loadSchemas(row.connection.id)
+        break
+      case 'database':
+        if (!row.connected) {
+          if (open !== false) void s.connect(row.connectionId)
+          return
+        }
+        s.setExpanded(row.id, open ?? !row.expanded)
+        if (s.schemas[row.connectionId]?.status !== 'ready') void s.loadSchemas(row.connectionId)
         break
       case 'schema':
         s.setExpanded(row.id, open ?? !row.expanded)
@@ -198,6 +209,27 @@ export function ConnectionTree(): React.JSX.Element {
         },
         { label: 'Duplicate', icon: Copy, onSelect: () => void s.duplicateConnection(c.id) },
         { label: 'Delete', icon: Trash2, danger: true, onSelect: () => s.deleteConnection(c), separatorBefore: true }
+      ]
+    }
+    if (row.type === 'database') {
+      const id = row.connectionId
+      return [
+        // The connection's own database closes with the connection.
+        ...(row.isDefault
+          ? []
+          : [
+              row.connected
+                ? { label: 'Disconnect', icon: Unplug, onSelect: () => void s.disconnect(id) }
+                : { label: 'Connect', icon: Plug, onSelect: () => void s.connect(id), disabled: row.connecting }
+            ]),
+        { label: 'Refresh', icon: RefreshCw, onSelect: () => s.refreshConnection(id), disabled: !row.connected },
+        { label: 'New SQL Editor', icon: FileCode2, onSelect: () => s.openEditor(id), disabled: row.connecting },
+        {
+          label: 'Copy Name',
+          icon: Copy,
+          onSelect: () => void navigator.clipboard.writeText(row.database),
+          separatorBefore: true
+        }
       ]
     }
     if (row.type === 'folder') {
@@ -368,6 +400,7 @@ function TreeRowView({
   const expandable =
     row.type === 'group' ||
     row.type === 'connection' ||
+    row.type === 'database' ||
     row.type === 'schema' ||
     row.type === 'folder' ||
     (row.type === 'object' && row.expandable)
@@ -428,10 +461,30 @@ function RowContent({ row }: { row: TreeRow }): React.JSX.Element {
         </>
       )
     }
+    case 'database':
+      return (
+        <>
+          <Database size={14} className="icon" />
+          <span className={`label ${row.isDefault ? 'strong' : ''} ${row.connected ? 'connected' : ''}`}>
+            {row.database}
+          </span>
+          {row.connecting && <LoaderCircle size={13} className="spin muted" />}
+          {row.error && !row.connected && (
+            <span title={row.error} className="row-error">
+              <TriangleAlert size={13} />
+            </span>
+          )}
+        </>
+      )
     case 'schema':
       return (
         <>
-          <SchemaIcon size={14} className="icon" />
+          {/* MySQL and SQLite call their schemas databases; elsewhere a schema sits inside a database. */}
+          {ENGINES[row.engine].schemaNoun === 'Database' ? (
+            <SchemaIcon size={14} className="icon" />
+          ) : (
+            <Layers size={14} className="icon" />
+          )}
           <span className={`label ${row.isDefault ? 'strong' : ''}`}>{row.schema}</span>
         </>
       )

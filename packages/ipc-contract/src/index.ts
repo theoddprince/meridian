@@ -16,6 +16,7 @@ import type {
   ObjectKind,
   ObjectSource,
   QueryColumn,
+  DatabaseInfo,
   SchemaInfo,
   SchemaObject,
   ServerMetric,
@@ -320,6 +321,7 @@ export interface InvokeChannels {
   'tools:import': { args: [request: ImportRequest]; result: { rows: number } }
   'tools:cancel': { args: [taskId: string]; result: void }
 
+  'meta:databases': { args: [sessionId: string]; result: DatabaseInfo[] }
   'meta:schemas': { args: [sessionId: string]; result: SchemaInfo[] }
   'meta:objects': { args: [sessionId: string, schema: string, kind: ObjectKind]; result: SchemaObject[] }
   'meta:columns': { args: [sessionId: string, schema: string, table: string]; result: ColumnInfo[] }
@@ -387,6 +389,7 @@ export const INVOKE_CHANNELS = [
   'tools:preview-import',
   'tools:import',
   'tools:cancel',
+  'meta:databases',
   'meta:schemas',
   'meta:objects',
   'meta:columns',
@@ -473,6 +476,7 @@ export interface WorkerMethods {
   commit: { params: { sessionId: string }; result: boolean }
   rollback: { params: { sessionId: string }; result: boolean }
   close: { params: { sessionId: string }; result: void }
+  databases: { params: { sessionId: string }; result: DatabaseInfo[] }
   schemas: { params: { sessionId: string }; result: SchemaInfo[] }
   objects: { params: { sessionId: string; schema: string; kind: ObjectKind }; result: SchemaObject[] }
   columns: { params: { sessionId: string; schema: string; table: string }; result: ColumnInfo[] }

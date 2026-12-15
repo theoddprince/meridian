@@ -396,6 +396,16 @@ export function ConnectionDialog({ editing }: { editing?: ConnectionSummary }): 
               />
             </Field>
           )}
+          {ENGINES[engine].databases && (
+            <label className="checkbox wide">
+              <input
+                type="checkbox"
+                checked={form.showAllDatabases !== false}
+                onChange={(e) => update({ showAllDatabases: e.target.checked })}
+              />
+              Show all databases on the server, not only this one
+            </label>
+          )}
           {engine === 'mssql' && (
             <Field label="Instance name" hint="Leave empty to connect by port">
               <input
