@@ -22,6 +22,12 @@ export interface ExecFixture {
   table: string
   /** Keeps the server busy for about 30 seconds; omitted where a statement cannot be cancelled. */
   sleep?: string
+  /**
+   * Cancel takes effect only when the running call returns, so `sleep` is short and the test checks only
+   * that the session still works afterwards. Oracle in thin mode: node-oracledb cannot send out-of-band
+   * breaks, and a server that expects them reads an in-band break only between calls.
+   */
+  cancelWaits?: boolean
   /** Produces the server message "hello" (DBMS_OUTPUT, RAISE NOTICE, PRINT). */
   message?: string
   /** Returns two result sets: one row with 1, then one row with 2. */
@@ -237,7 +243,7 @@ export function driverSuite(name: string, getFixture: () => DriverFixture | Prom
         await new Promise((r) => setTimeout(r, 1500))
         await ed.cancel()
         await run
-        expect(performance.now() - started).toBeLessThan(15_000)
+        if (!fx.exec.cancelWaits) expect(performance.now() - started).toBeLessThan(15_000)
         expect((await runAll(ed, fx.exec.series(2)))[0]?.rows).toHaveLength(2)
       }, 40_000)
     })

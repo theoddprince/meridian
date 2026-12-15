@@ -82,11 +82,40 @@ class MssqlSession implements DbSession {
   private finished: Promise<void> = Promise.resolve()
   private messages: string[] = []
   private inTransaction = false
+  private autoCommit = true
+  private lost = false
+  private closing = false
 
   constructor(private readonly pool: sql.ConnectionPool) {}
 
+  /** The server dropped the connection (KILL, a restart, the network): the pool opens a new one on next use. */
+  connectionLost(): void {
+    if (!this.closing) this.lost = true
+  }
+
+  /**
+   * After a lost connection the next statement would run on a new one, which has none of the old one's
+   * transaction or settings. Say so once, instead of carrying on as if nothing happened.
+   */
+  private async ready(): Promise<void> {
+    if (!this.lost) return
+    this.lost = false
+    this.inTransaction = false
+    if (!this.autoCommit)
+      await this.pool
+        .request()
+        .batch('SET IMPLICIT_TRANSACTIONS ON')
+        .catch(() => undefined)
+    throw new DbError({
+      message:
+        'The server closed the connection (the session may have been ended), so Meridian has opened a new one. ' +
+        'Any open transaction was rolled back and session settings were reset. Run the statement again.'
+    })
+  }
+
   async execute(text: string, binds: BindValue[]): Promise<Execution> {
     await this.closeOpen()
+    await this.ready()
     const req = this.pool.request()
     req.stream = true
     req.arrayRowMode = true
@@ -142,8 +171,12 @@ class MssqlSession implements DbSession {
   }
 
   private async refreshTransaction(): Promise<void> {
-    const r = await this.all('SELECT @@TRANCOUNT AS n').catch(() => null)
-    if (r) this.inTransaction = Number(r[0]?.['n']) > 0
+    if (this.lost) return
+    const r = await this.pool
+      .request()
+      .query<Row>('SELECT @@TRANCOUNT AS n')
+      .catch(() => null)
+    if (r) this.inTransaction = Number(r.recordset[0]?.['n']) > 0
   }
 
   async cancel(): Promise<void> {
@@ -152,6 +185,8 @@ class MssqlSession implements DbSession {
 
   async setAutoCommit(on: boolean): Promise<void> {
     await this.closeOpen()
+    await this.ready()
+    this.autoCommit = on
     // A batch, not a parameterised query: SET inside sp_executesql reverts when that call returns.
     await this.pool.request().batch(`SET IMPLICIT_TRANSACTIONS ${on ? 'OFF' : 'ON'}`)
   }
@@ -188,6 +223,7 @@ class MssqlSession implements DbSession {
   }
 
   private async all(text: string, params: unknown[] = []): Promise<Row[]> {
+    await this.ready()
     return (await this.request(params).query(text)).recordset as Row[]
   }
 
@@ -511,6 +547,7 @@ class MssqlSession implements DbSession {
 
   async explain(text: string, binds: BindValue[], analyze: boolean): Promise<ExplainResult> {
     await this.closeOpen()
+    await this.ready()
     const stmt = withoutTerminator(text)
     /** SHOWPLAN applies to batches only: a query sent as an RPC (sp_executesql) returns no plan. */
     const run = async (asBatch = false): Promise<sql.IResult<Row>> => {
@@ -603,6 +640,7 @@ class MssqlSession implements DbSession {
     if (what === 'query')
       throw new Error('SQL Server cannot cancel another session’s statement; end the session instead.')
     if (!/^\d+$/.test(id)) throw new Error(`Not a SQL Server session id: ${id}`)
+    await this.ready()
     await this.pool.request().batch(`KILL ${id}`)
   }
 
@@ -682,6 +720,7 @@ class MssqlSession implements DbSession {
   }
 
   async close(): Promise<void> {
+    this.closing = true
     await this.closeOpen().catch(() => undefined)
     await this.pool.close()
   }
@@ -690,6 +729,7 @@ class MssqlSession implements DbSession {
 export const openMssql: SessionFactory = async (config, secrets) => {
   const ssl = config.ssl?.mode ?? 'require'
   const instanceName = config.mssql?.instanceName?.trim() || undefined
+  let onLost = (): void => undefined
   const pool = new sql.ConnectionPool({
     server: config.host || 'localhost',
     // A named instance is resolved through SQL Browser, so the port must not be fixed.
@@ -706,9 +746,13 @@ export const openMssql: SessionFactory = async (config, secrets) => {
       instanceName,
       encrypt: ssl !== 'disable',
       trustServerCertificate: ssl === 'require' || Boolean(config.mssql?.trustServerCertificate)
-    }
+    },
+    // tedious reports a connection the server dropped as an 'error' on it (a deliberate close does not).
+    beforeConnect: (conn) => conn.on('error', () => onLost())
   })
   pool.on('error', () => undefined)
   await pool.connect()
-  return new MssqlSession(pool)
+  const session = new MssqlSession(pool)
+  onLost = () => session.connectionLost()
+  return session
 }

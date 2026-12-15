@@ -250,12 +250,13 @@ class OracleSession implements DbSession {
     })
     const lob = r.outBinds?.out
     if (!lob) return []
-    const text = String(await lob.getData())
+    // An empty CLOB reads as null.
+    const text = ((await lob.getData()) as string | null) ?? ''
     lob.destroy()
     return text ? text.replace(/\n$/, '').split('\n') : []
   }
 
-  private async all(sql: string, params: unknown[] = []): Promise<Row[]> {
+  private async all(sql: string, params: unknown[] | Record<string, unknown> = []): Promise<Row[]> {
     const r = await this.conn.execute<Row>(sql, params as oracledb.BindParameters, {
       outFormat: oracledb.OUT_FORMAT_OBJECT
     })
@@ -424,14 +425,15 @@ class OracleSession implements DbSession {
         )
       ).map((r) => [str(r['name']), str(r['cond'])])
     )
+    // Named binds: positional ones are bound per occurrence, so a repeated :1 would need its value twice.
     const colRows = await this.all(
       `SELECT owner AS "owner", constraint_name AS "name", column_name AS "col" FROM all_cons_columns
-       WHERE (owner = :1 AND table_name = :2)
+       WHERE (owner = :owner AND table_name = :tab)
           OR (owner, constraint_name) IN (
                SELECT r_owner, r_constraint_name FROM all_constraints
-               WHERE owner = :1 AND table_name = :2 AND constraint_type = 'R')
+               WHERE owner = :owner AND table_name = :tab AND constraint_type = 'R')
        ORDER BY owner, constraint_name, position`,
-      [schema, table]
+      { owner: schema, tab: table }
     )
     const colsOf = (owner: string, name: string): string[] =>
       colRows.filter((r) => str(r['owner']) === owner && str(r['name']) === name).map((r) => str(r['col']))
