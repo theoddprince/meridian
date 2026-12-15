@@ -111,6 +111,15 @@ export function driverSuite(name: string, getFixture: () => DriverFixture | Prom
       expect(schemas.filter((s) => s.isDefault).length).toBeLessThanOrEqual(1)
     })
 
+    it('lists the databases on the server when the engine has several', async () => {
+      expect(Boolean(session.listDatabases)).toBe(ENGINES[session.engine].databases)
+      if (!session.listDatabases) return
+      const databases = await session.listDatabases()
+      // Exactly one is the session's own.
+      expect(databases.filter((d) => d.isDefault)).toHaveLength(1)
+      expect(databases.every((d) => d.name.length > 0)).toBe(true)
+    })
+
     it('lists every object kind the fixture created', async () => {
       for (const [kind, objectName] of Object.entries(fx.objects) as [ObjectKind, string][]) {
         const objects = await session.listObjects(fx.schema, kind)

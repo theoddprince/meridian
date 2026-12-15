@@ -59,7 +59,13 @@ beforeAll(async () => {
   await client.query(`CREATE SCHEMA sales;
     CREATE TABLE sales.invoices (id serial PRIMARY KEY, amount numeric(12,2) NOT NULL, note text);
     CREATE FUNCTION sales.total(a numeric, b numeric) RETURNS numeric LANGUAGE sql AS 'SELECT a + b';`)
+  // A second database on the same server, which the connection to "postgres" lists and opens.
+  await client.query('CREATE DATABASE archive')
   await client.end()
+  const archive = pgServer.getPgClient('archive')
+  await archive.connect()
+  await archive.query('CREATE SCHEMA old; CREATE TABLE old.letters (id int PRIMARY KEY, body text)')
+  await archive.end()
 
   await launch()
 }, 180_000)
@@ -145,6 +151,29 @@ describe('connections and object explorer', () => {
     await shot('03-postgres-prod')
   })
 
+  it("lists the server's other databases and browses one on its own session", async () => {
+    // The connection's own database comes first and is open; the other one opens on demand.
+    await row('postgres').waitFor()
+    expect(await row('old').count()).toBe(0)
+    await row('archive').dblclick()
+    await row('old').waitFor({ timeout: 20_000 })
+    await row('old').dblclick()
+    await page.locator(`.tree-row[data-label="Tables"]`).last().dblclick()
+    await row('letters').waitFor()
+
+    // An editor opened from the database runs there.
+    await row('archive').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'New SQL Editor' }).click()
+    await page.locator('.sql-editor .monaco-editor').last().click()
+    await page.keyboard.insertText('SELECT current_database() AS db')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect.poll(() => page.locator('.grid-row').first().textContent(), { timeout: 20_000 }).toContain('archive')
+    await shot('04-postgres-databases')
+    await page.locator('.tab.active .tab-close').click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Close without saving' }).click()
+    await expect.poll(() => page.locator('.sql-editor').count()).toBe(0)
+  })
+
   it('reports a wrong password clearly', async () => {
     await row('Sales (PG)').click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Edit Connection…' }).click()
@@ -153,7 +182,7 @@ describe('connections and object explorer', () => {
     await expect
       .poll(() => page.locator('.test-result.err').textContent(), { timeout: 20_000 })
       .toMatch(/password authentication failed/)
-    await page.getByRole('button', { name: 'Cancel' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
   })
 
   it('deletes a connection after confirmation', async () => {

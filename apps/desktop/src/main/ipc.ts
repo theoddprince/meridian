@@ -1,7 +1,7 @@
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
-import type { ConnectionSecrets } from '@meridian/core'
+import { splitConnectionId, type ConnectionSecrets } from '@meridian/core'
 import type {
   AppInfo,
   EventChannel,
@@ -95,7 +95,7 @@ export function registerIpc(
   handle('connections:delete', async (id) => {
     promptedSecrets.delete(id)
     for (const [sessionId, connectionId] of sessions) {
-      if (connectionId === id) {
+      if (splitConnectionId(connectionId).connectionId === id) {
         sessions.delete(sessionId)
         editorSessions.delete(sessionId)
         await worker.call('close', { sessionId }).catch(() => undefined)
@@ -112,18 +112,22 @@ export function registerIpc(
 
   handle('session:open', async (connectionId, typed, options) => {
     assertLicensed()
-    const { config, secrets } = store.get(connectionId)
+    // A connection to another database on the same server is the saved connection with that database.
+    const { connectionId: savedId, database } = splitConnectionId(connectionId)
+    const saved = store.get(savedId)
+    const config = database === undefined ? saved.config : { ...saved.config, database }
+    const secrets = saved.secrets
     // Only the secrets actually typed; an absent field must not blank out a remembered one.
     const prompted = typed
       ? (Object.fromEntries(Object.entries(typed).filter(([, v]) => v !== undefined)) as ConnectionSecrets)
       : undefined
-    const remembered = promptedSecrets.get(connectionId)
+    const remembered = promptedSecrets.get(savedId)
     const r = await worker.call('open', {
       config,
       secrets: { ...secrets, ...remembered, ...prompted },
       editor: options?.editor
     })
-    if (prompted) promptedSecrets.set(connectionId, { ...remembered, ...prompted })
+    if (prompted) promptedSecrets.set(savedId, { ...remembered, ...prompted })
     sessions.set(r.sessionId, connectionId)
     if (options?.editor) editorSessions.add(r.sessionId)
     return { ...r, connectionId }
@@ -138,7 +142,8 @@ export function registerIpc(
     const executedAt = Date.now()
     const r = await worker.call('execute', { sessionId, sql, binds, pageSize })
     const connectionId = sessions.get(sessionId)
-    if (editorSessions.has(sessionId) && connectionId && store.has(connectionId)) {
+    const target = connectionId ? splitConnectionId(connectionId) : undefined
+    if (editorSessions.has(sessionId) && connectionId && target && store.has(target.connectionId)) {
       let rowCount: number | null = null
       if (r.ok) {
         const affected = r.results.filter((x) => x.rowsAffected !== undefined)
@@ -149,7 +154,8 @@ export function registerIpc(
       try {
         appStore.addHistory({
           connectionId,
-          connectionName: store.get(connectionId).config.name,
+          connectionName:
+            store.get(target.connectionId).config.name + (target.database === undefined ? '' : ` / ${target.database}`),
           sql,
           executedAt,
           elapsedMs: r.elapsedMs,
@@ -227,6 +233,7 @@ export function registerIpc(
   handle('tools:import', (request) => worker.call('importData', request))
   handle('tools:cancel', (taskId) => worker.call('cancelTask', { taskId }))
 
+  handle('meta:databases', (sessionId) => worker.call('databases', { sessionId }))
   handle('meta:schemas', (sessionId) => worker.call('schemas', { sessionId }))
   handle('meta:objects', (sessionId, schema, kind) => worker.call('objects', { sessionId, schema, kind }))
   handle('meta:columns', (sessionId, schema, table) => worker.call('columns', { sessionId, schema, table }))

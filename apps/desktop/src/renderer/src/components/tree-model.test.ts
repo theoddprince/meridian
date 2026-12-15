@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ConnectionSummary } from '@meridian/core'
+import { databaseConnectionId, type ConnectionSummary } from '@meridian/core'
 import { key } from '../store'
 import { buildTree, rowLabel, type TreeInput } from './tree-model'
 
@@ -10,6 +10,7 @@ const conn = (id: string, name: string, group?: string): ConnectionSummary => ({
   engine: 'postgres',
   environment: 'dev',
   savePassword: false,
+  showAllDatabases: false,
   hasPassword: false,
   hasSshPassword: false,
   hasSshPassphrase: false
@@ -21,6 +22,7 @@ const base: TreeInput = {
   connecting: {},
   connectErrors: {},
   expanded: {},
+  databases: {},
   schemas: {},
   objects: {},
   columns: {},
@@ -94,5 +96,56 @@ describe('buildTree', () => {
       schemas: { b: { status: 'error', error: 'permission denied' } }
     })
     expect(tree[1]).toMatchObject({ type: 'status', status: 'error', text: 'permission denied' })
+  })
+
+  describe('databases', () => {
+    const server: ConnectionSummary = { ...conn('b', 'Beta'), showAllDatabases: true }
+    const other = databaseConnectionId('b', 'sales')
+    const listed: TreeInput = {
+      ...base,
+      connections: [server, { ...server, id: other, name: 'Beta / sales', database: 'sales' }],
+      sessions: { b: {} },
+      expanded: { [key('c', 'b')]: true },
+      databases: {
+        b: {
+          status: 'ready',
+          items: [
+            { name: 'sales', isDefault: false, isSystem: false },
+            { name: 'master', isDefault: false, isSystem: true },
+            { name: 'postgres', isDefault: true, isSystem: false }
+          ]
+        }
+      },
+      schemas: { b: { status: 'ready', items: [{ name: 'public', isDefault: true, isSystem: false }] } }
+    }
+
+    it('lists the databases under the connection, its own first, without listing them as connections', () => {
+      expect(labels(listed)).toEqual(['Beta', 'postgres', 'sales'])
+      const sales = buildTree(listed).find((r) => r.type === 'database' && r.database === 'sales')
+      expect(sales).toMatchObject({ connectionId: other, connected: false, expanded: false })
+    })
+
+    it("shows a database's schemas under it, from that database's own connection", () => {
+      const tree = buildTree({
+        ...listed,
+        sessions: { b: {}, [other]: {} },
+        expanded: { ...listed.expanded, [key('db', 'b')]: true, [key('db', other)]: true },
+        schemas: {
+          ...listed.schemas,
+          [other]: { status: 'ready', items: [{ name: 'crm', isDefault: false, isSystem: false }] }
+        }
+      })
+      expect(tree.map(rowLabel)).toEqual(['Beta', 'postgres', 'public', 'sales', 'crm'])
+      expect(tree.find((r) => r.type === 'schema' && r.schema === 'crm')).toMatchObject({ connectionId: other })
+    })
+
+    it('shows system databases with the system toggle', () => {
+      expect(labels({ ...listed, showSystem: true })).toEqual(['Beta', 'postgres', 'master', 'sales'])
+    })
+
+    it("falls back to the connection's own schemas when the databases cannot be listed", () => {
+      const tree = buildTree({ ...listed, databases: { b: { status: 'error', error: 'permission denied' } } })
+      expect(tree.map(rowLabel)).toEqual(['Beta', 'permission denied', 'public'])
+    })
   })
 })

@@ -18,6 +18,11 @@ export interface EngineInfo {
   explainAnalyze: boolean
   /** Has server sessions, locks and statistics to monitor (SQLite runs inside the app). */
   monitor: boolean
+  /**
+   * One server holds several databases that a connection can only see one at a time, so the tree lists them
+   * and opens each on its own session. (MySQL calls its schemas databases and already shows them all.)
+   */
+  databases: boolean
 }
 
 export const ENGINES: Record<EngineId, EngineInfo> = {
@@ -27,7 +32,8 @@ export const ENGINES: Record<EngineId, EngineInfo> = {
     schemaNoun: 'Schema',
     kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'package', 'trigger'],
     explainAnalyze: false,
-    monitor: true
+    monitor: true,
+    databases: false
   },
   postgres: {
     label: 'PostgreSQL',
@@ -36,7 +42,8 @@ export const ENGINES: Record<EngineId, EngineInfo> = {
     schemaNoun: 'Schema',
     kinds: ['table', 'view', 'materialized_view', 'index', 'sequence', 'procedure', 'function', 'trigger'],
     explainAnalyze: true,
-    monitor: true
+    monitor: true,
+    databases: true
   },
   mssql: {
     label: 'SQL Server',
@@ -45,7 +52,8 @@ export const ENGINES: Record<EngineId, EngineInfo> = {
     schemaNoun: 'Schema',
     kinds: ['table', 'view', 'index', 'sequence', 'procedure', 'function', 'trigger'],
     explainAnalyze: true,
-    monitor: true
+    monitor: true,
+    databases: true
   },
   mysql: {
     label: 'MySQL / MariaDB',
@@ -54,14 +62,16 @@ export const ENGINES: Record<EngineId, EngineInfo> = {
     schemaNoun: 'Database',
     kinds: ['table', 'view', 'index', 'procedure', 'function', 'trigger'],
     explainAnalyze: true,
-    monitor: true
+    monitor: true,
+    databases: false
   },
   sqlite: {
     label: 'SQLite',
     schemaNoun: 'Database',
     kinds: ['table', 'view', 'index', 'trigger'],
     explainAnalyze: false,
-    monitor: false
+    monitor: false,
+    databases: false
   }
 }
 
@@ -146,6 +156,8 @@ export interface ConnectionConfig {
   ssh?: SshOptions
   oracle?: OracleOptions
   mssql?: MssqlOptions
+  /** List every database on the server in the tree, not only `database` (engines with `databases`). Default on. */
+  showAllDatabases?: boolean
 }
 
 export interface ConnectionSecrets {
@@ -159,6 +171,27 @@ export interface ConnectionSummary extends ConnectionConfig {
   hasPassword: boolean
   hasSshPassword: boolean
   hasSshPassphrase: boolean
+}
+
+/** Joins a saved connection's id and a database on the same server into the id of a connection to that database. */
+const DATABASE_SEP = '\u0002'
+
+export function databaseConnectionId(connectionId: string, database: string): string {
+  return connectionId + DATABASE_SEP + database
+}
+
+/** Splits an id from `databaseConnectionId`; a saved connection's own id has no database. */
+export function splitConnectionId(id: string): { connectionId: string; database?: string } {
+  const i = id.indexOf(DATABASE_SEP)
+  return i < 0 ? { connectionId: id } : { connectionId: id.slice(0, i), database: id.slice(i + 1) }
+}
+
+/** A database on the server, as listed by engines with `databases`. */
+export interface DatabaseInfo {
+  name: string
+  /** The database the session is connected to. */
+  isDefault: boolean
+  isSystem: boolean
 }
 
 export interface SchemaInfo {

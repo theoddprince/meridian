@@ -14,6 +14,7 @@ import type {
   ObjectSource,
   QueryColumn,
   QueryResult,
+  DatabaseInfo,
   SchemaInfo,
   SchemaObject,
   ServerMetric,
@@ -243,6 +244,16 @@ class PostgresSession implements DbSession {
       rowsAffected: r.command === 'SELECT' ? undefined : (r.rowCount ?? undefined),
       elapsedMs: performance.now() - start
     }
+  }
+
+  async listDatabases(): Promise<DatabaseInfo[]> {
+    // Templates and databases that refuse connections cannot be browsed.
+    const rows = await this.all(`
+      SELECT datname AS name, datname = current_database() AS is_default
+      FROM pg_database
+      WHERE NOT datistemplate AND datallowconn
+      ORDER BY 1`)
+    return rows.map((r) => ({ name: str(r['name']), isDefault: bool(r['is_default']), isSystem: false }))
   }
 
   async listSchemas(): Promise<SchemaInfo[]> {
