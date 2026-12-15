@@ -129,7 +129,8 @@ describe('accessibility (axe, WCAG 2.1 AA)', () => {
       await editor.waitFor()
       await editor.click()
       await page.keyboard.insertText('SELECT * FROM customers')
-      await page.keyboard.press('Control+Enter')
+      // Run is Ctrl+Enter, or Cmd+Enter on macOS (Monaco's CtrlCmd).
+      await page.keyboard.press('ControlOrMeta+Enter')
       await page.getByTestId('row-count').last().waitFor()
       await audit(`${theme}: SQL editor with results`)
 
