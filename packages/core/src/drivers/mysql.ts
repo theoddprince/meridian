@@ -9,6 +9,7 @@ import type {
   LockInfo,
   ObjectKind,
   ObjectSource,
+  PlanNode,
   QueryColumn,
   QueryResult,
   SchemaInfo,
@@ -79,6 +80,8 @@ interface FieldPacket {
   characterSet?: number
 }
 
+const allNodes = (nodes: PlanNode[]): PlanNode[] => nodes.flatMap((n) => [n, ...allNodes(n.children)])
+
 function columnOf(f: FieldPacket): QueryColumn {
   const code = f.columnType ?? f.type ?? -1
   let type = TYPE_NAMES[code] ?? String(code)
@@ -101,6 +104,8 @@ function mysqlError(e: unknown): unknown {
 interface CoreConnection {
   threadId: number
   serverStatus: number
+  on(event: 'error', listener: (err: unknown) => void): void
+  removeListener(event: 'error', listener: (err: unknown) => void): void
   pause(): void
   resume(): void
   query(options: { sql: string; values?: unknown[]; rowsAsArray: boolean }): CoreQuery
@@ -144,6 +149,14 @@ class MysqlSession implements DbSession {
       }
     })
     this.exec = exec
+    // A streamed query has no callback, so mysql2 reports a lost or closed connection only on the
+    // connection itself: without this the statement would wait forever for rows that never come.
+    const onConnectionError = (err: unknown): void => {
+      core.removeListener('error', onConnectionError)
+      exec.push({ type: 'error', error: err })
+      resolveFinished()
+    }
+    core.on('error', onConnectionError)
     core
       .query({ sql, values, rowsAsArray: true })
       .on('fields', (fields) => exec.push({ type: 'columns', columns: fields.map(columnOf) }))
@@ -152,10 +165,12 @@ class MysqlSession implements DbSession {
         else exec.push({ type: 'count', rowsAffected: Number((row as { affectedRows?: number }).affectedRows ?? 0) })
       })
       .on('error', (err) => {
+        core.removeListener('error', onConnectionError)
         exec.push({ type: 'error', error: mysqlError(err) })
         resolveFinished()
       })
       .on('end', () => {
+        core.removeListener('error', onConnectionError)
         this.inTransaction = Boolean(core.serverStatus & SERVER_STATUS_IN_TRANS)
         exec.push({ type: 'end' })
         resolveFinished()
@@ -513,18 +528,24 @@ class MysqlSession implements DbSession {
         note: 'The statement ran to measure it; its changes were rolled back.'
       }
     }
-    try {
-      const text = await first(`EXPLAIN FORMAT=TREE ${stmt}`)
-      return { plans: mysqlTreePlan(text), raw: text, analyzed: false }
-    } catch (e) {
-      // MariaDB and MySQL before 8.0.16 have no TREE format; JSON works on both.
-      const json = JSON.parse(
-        await first(`EXPLAIN FORMAT=JSON ${stmt}`).catch((e2: unknown) => {
-          throw (e as { code?: string }).code === 'ER_PARSE_ERROR' ? e2 : e
-        })
-      ) as unknown
+    const jsonPlan = async (): Promise<ExplainResult> => {
+      const json = JSON.parse(await first(`EXPLAIN FORMAT=JSON ${stmt}`)) as unknown
       return { plans: mysqlJsonPlan(json), raw: JSON.stringify(json, null, 2), analyzed: false }
     }
+    let tree: ExplainResult
+    try {
+      const text = await first(`EXPLAIN FORMAT=TREE ${stmt}`)
+      tree = { plans: mysqlTreePlan(text), raw: text, analyzed: false }
+    } catch (e) {
+      // MariaDB and MySQL before 8.0.16 have no TREE format; JSON works on both.
+      return jsonPlan().catch((e2: unknown) => {
+        throw (e as { code?: string }).code === 'ER_PARSE_ERROR' ? e2 : e
+      })
+    }
+    // A lookup the optimizer answers while planning (a "const" table, such as a primary-key match)
+    // shows in TREE only as "Rows fetched before execution", without its table; JSON names it.
+    if (!allNodes(tree.plans).some((n) => n.object)) return jsonPlan().catch(() => tree)
+    return tree
   }
 
   async listSessions(): Promise<ServerSession[]> {
