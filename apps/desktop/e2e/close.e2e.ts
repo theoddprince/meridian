@@ -49,10 +49,15 @@ async function requestClose(): Promise<void> {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close()).catch(() => undefined)
 }
 
-function exited(): Promise<void> {
+/**
+ * The window has closed. Elsewhere that ends the app, so this waits for the process to exit (and
+ * let go of its files); on macOS the app keeps running without windows, as Mac apps do.
+ */
+function windowClosed(): Promise<void> {
   return new Promise((r) => {
-    if (proc.exitCode !== null) r()
-    else proc.once('exit', () => r())
+    if (proc.exitCode !== null || (process.platform === 'darwin' && page.isClosed())) return r()
+    proc.once('exit', () => r())
+    if (process.platform === 'darwin') page.once('close', () => r())
   })
 }
 
@@ -71,11 +76,12 @@ describe('closing the window', () => {
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await page.waitForTimeout(2500)
     expect(proc.exitCode).toBeNull()
+    expect(page.isClosed()).toBe(false)
 
     // Asking again and confirming closes the app.
     await requestClose()
     await page.getByRole('dialog').getByRole('button', { name: 'Close without saving' }).click()
-    await exited()
+    await windowClosed()
   })
 
   it('closes even when the page is frozen', async () => {
@@ -91,7 +97,7 @@ describe('closing the window', () => {
     await page.waitForTimeout(300)
     const started = Date.now()
     await requestClose()
-    await exited()
+    await windowClosed()
     expect(Date.now() - started).toBeLessThan(10_000)
   })
 })
