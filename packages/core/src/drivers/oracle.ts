@@ -270,7 +270,9 @@ class OracleSession implements DbSession {
   async query(sql: string, params: unknown[] = []): Promise<QueryResult> {
     const start = performance.now()
     const r = await this.conn.execute<unknown[]>(sql, params as oracledb.BindParameters, {
-      outFormat: oracledb.OUT_FORMAT_ARRAY
+      outFormat: oracledb.OUT_FORMAT_ARRAY,
+      // node-oracledb does not commit by default; follow the session's setting, as execute() does.
+      autoCommit: this.autoCommit
     })
     return {
       columns: (r.metaData ?? []).map((m) => ({ name: m.name })),

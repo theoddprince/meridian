@@ -112,7 +112,8 @@ interface CoreConnection {
 }
 
 interface CoreQuery {
-  on(event: 'fields', listener: (fields: FieldPacket[]) => void): CoreQuery
+  /** `fields` is undefined for a statement that returns no rows. */
+  on(event: 'fields', listener: (fields: FieldPacket[] | undefined) => void): CoreQuery
   on(event: 'result', listener: (row: unknown) => void): CoreQuery
   on(event: 'error', listener: (err: unknown) => void): CoreQuery
   on(event: 'end', listener: () => void): CoreQuery
@@ -159,7 +160,11 @@ class MysqlSession implements DbSession {
     core.on('error', onConnectionError)
     core
       .query({ sql, values, rowsAsArray: true })
-      .on('fields', (fields) => exec.push({ type: 'columns', columns: fields.map(columnOf) }))
+      // mysql2 also emits 'fields' (with none) for a statement that returns no rows. A throw here would
+      // happen inside its packet handling, which treats it as fatal and closes the connection.
+      .on('fields', (fields) => {
+        if (fields) exec.push({ type: 'columns', columns: fields.map(columnOf) })
+      })
       .on('result', (row) => {
         if (Array.isArray(row)) exec.push({ type: 'row', row: row.map(toCell) })
         else exec.push({ type: 'count', rowsAffected: Number((row as { affectedRows?: number }).affectedRows ?? 0) })
