@@ -208,6 +208,8 @@ export class StreamExecution implements Execution {
   private ended = false
   private current: { done: boolean } | null = null
   private paused = false
+  /** Closed by the reader: what still arrives is dropped, and the stream is never paused again. */
+  private closing = false
   /** Rows buffered before the stream is paused. */
   private readonly highWater = 2000
 
@@ -216,6 +218,10 @@ export class StreamExecution implements Execution {
   push(ev: StreamEvent): void {
     if (this.ended) return
     if (ev.type === 'end' || ev.type === 'error') this.ended = true
+    if (this.closing) {
+      this.waiter?.()
+      return
+    }
     this.events.push(ev)
     if (!this.paused && this.events.length >= this.highWater && !this.ended) {
       this.paused = true
@@ -307,12 +313,15 @@ export class StreamExecution implements Execution {
   }
 
   async close(): Promise<void> {
-    if (!this.ended) await this.control.abort().catch(() => undefined)
+    // Stop buffering before aborting: rows that arrive while the abort runs would otherwise fill the
+    // buffer, pause the stream, and leave the abort waiting for an end that never comes.
+    this.closing = true
+    this.events = []
     if (this.paused) {
       this.paused = false
       this.control.resume()
     }
-    this.events = []
+    if (!this.ended) await this.control.abort().catch(() => undefined)
     this.ended = true
     this.waiter?.()
   }
